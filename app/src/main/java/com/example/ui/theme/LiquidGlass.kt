@@ -33,8 +33,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -208,7 +210,8 @@ fun Modifier.liquidGlass(
     borderWidth: Dp = 0.8.dp,
     rimLightAlpha: Float = 0.45f,
     capsule: Boolean = false,
-    pressFeedback: Boolean = true
+    pressFeedback: Boolean = true,
+    disableNativeRim: Boolean = false
 ): Modifier {
     var isPressed by remember { mutableStateOf(false) }
     var pressPoint by remember { mutableStateOf(Offset.Zero) }
@@ -244,7 +247,8 @@ fun Modifier.liquidGlass(
                 rimLightAlpha = rimLightAlpha,
                 capsule = capsule,
                 pressBulge = pressProgress * 4f,
-                pressPoint = pressPoint
+                pressPoint = pressPoint,
+                disableNativeRim = disableNativeRim
             )
         )
 }
@@ -258,55 +262,58 @@ private class LiquidGlassModifierNode(
     var rimLightAlpha: Float,
     var capsule: Boolean,
     var pressBulge: Float,
-    var pressPoint: Offset
-) : Modifier.Node(), DrawModifierNode {
+    var pressPoint: Offset,
+    var disableNativeRim: Boolean
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
 
     override fun ContentDrawScope.draw() {
+        val reducedTransparency = currentValueOf(LocalSpecularRimConfig).reducedTransparency
         val radiusPx = if (capsule) size.height / 2f else radius.toPx()
         val shapeOutline = Outline.Rounded(
             RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx))
         )
         val shapePath = Path().apply { addOutline(shapeOutline) }
 
-        // 1. تعبئة السطح الزجاجي (Wash / Tint) مع حماية التباين WCAG 4.5:1
+        // 1. تعبئة السطح الزجاجي (Wash / Tint) أو تعبئة صلبة عند تقليل الشفافية
         clipPath(shapePath) {
-            drawRect(color = fillColor.copy(alpha = washAlpha))
+            drawRect(color = fillColor.copy(alpha = if (reducedTransparency) 1f else washAlpha))
         }
 
-        // 2. إطار الثيم المتحد المركز (Concentric Edge Rim)
-        val bw = borderWidth.toPx()
-        if (bw > 0f) {
-            clipPath(shapePath) {
-                drawPath(
-                    path = edgePath(bw, size.width, size.height, radiusPx),
-                    color = borderColor,
-                    style = Stroke(width = bw)
-                )
+        // 2 & 3. تُعطَّل الحافة الأصلية إذا كانت الحافة الفيزيائية هي المالكة
+        if (!disableNativeRim) {
+            val bw = borderWidth.toPx()
+            if (bw > 0f) {
+                clipPath(shapePath) {
+                    drawPath(
+                        path = edgePath(bw, size.width, size.height, radiusPx),
+                        color = borderColor,
+                        style = Stroke(width = bw)
+                    )
+                }
             }
-        }
 
-        // 3. لمعة الحافة المنكسرة (Specular Rim Highlight - Snell Lensing Gradient)
-        if (rimLightAlpha > 0f) {
-            val topGleam = rimLightAlpha.coerceIn(0f, 1f)
-            val sideGleam = (topGleam * 0.45f).coerceIn(0f, 1f)
-            val bottomGleam = (topGleam * 0.18f).coerceIn(0f, 1f)
+            if (rimLightAlpha > 0f) {
+                val topGleam = rimLightAlpha.coerceIn(0f, 1f)
+                val sideGleam = (topGleam * 0.45f).coerceIn(0f, 1f)
+                val bottomGleam = (topGleam * 0.18f).coerceIn(0f, 1f)
 
-            val rimBrush = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = topGleam),
-                0.25f to Color.White.copy(alpha = sideGleam),
-                0.85f to Color.White.copy(alpha = sideGleam * 0.5f),
-                1.0f to Color.White.copy(alpha = bottomGleam),
-                startY = 0f,
-                endY = size.height
-            )
-
-            val rimW = max(1f, bw * 1.1f)
-            clipPath(shapePath) {
-                drawPath(
-                    path = edgePath(rimW, size.width, size.height, radiusPx),
-                    brush = rimBrush,
-                    style = Stroke(width = rimW)
+                val rimBrush = Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = topGleam),
+                    0.25f to Color.White.copy(alpha = sideGleam),
+                    0.85f to Color.White.copy(alpha = sideGleam * 0.5f),
+                    1.0f to Color.White.copy(alpha = bottomGleam),
+                    startY = 0f,
+                    endY = size.height
                 )
+
+                val rimW = max(1f, bw * 1.1f)
+                clipPath(shapePath) {
+                    drawPath(
+                        path = edgePath(rimW, size.width, size.height, radiusPx),
+                        brush = rimBrush,
+                        style = Stroke(width = rimW)
+                    )
+                }
             }
         }
 
@@ -345,7 +352,8 @@ private class LiquidGlassModifierElement(
     val rimLightAlpha: Float,
     val capsule: Boolean,
     val pressBulge: Float,
-    val pressPoint: Offset
+    val pressPoint: Offset,
+    val disableNativeRim: Boolean
 ) : ModifierNodeElement<LiquidGlassModifierNode>() {
 
     override fun create(): LiquidGlassModifierNode = LiquidGlassModifierNode(
@@ -357,7 +365,8 @@ private class LiquidGlassModifierElement(
         rimLightAlpha = rimLightAlpha,
         capsule = capsule,
         pressBulge = pressBulge,
-        pressPoint = pressPoint
+        pressPoint = pressPoint,
+        disableNativeRim = disableNativeRim
     )
 
     override fun update(node: LiquidGlassModifierNode) {
@@ -370,6 +379,7 @@ private class LiquidGlassModifierElement(
         node.capsule = capsule
         node.pressBulge = pressBulge
         node.pressPoint = pressPoint
+        node.disableNativeRim = disableNativeRim
     }
 
     override fun equals(other: Any?): Boolean {
@@ -383,7 +393,8 @@ private class LiquidGlassModifierElement(
                 rimLightAlpha == other.rimLightAlpha &&
                 capsule == other.capsule &&
                 pressBulge == other.pressBulge &&
-                pressPoint == other.pressPoint
+                pressPoint == other.pressPoint &&
+                disableNativeRim == other.disableNativeRim
     }
 
     override fun hashCode(): Int {
@@ -396,6 +407,7 @@ private class LiquidGlassModifierElement(
         result = 31 * result + capsule.hashCode()
         result = 31 * result + pressBulge.hashCode()
         result = 31 * result + pressPoint.hashCode()
+        result = 31 * result + disableNativeRim.hashCode()
         return result
     }
 }

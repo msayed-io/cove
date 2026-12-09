@@ -19,13 +19,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -80,10 +85,19 @@ import coil.compose.AsyncImage
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.theme.CG
+import com.example.ui.theme.CoveColors
+import com.example.ui.theme.CoveRimTarget
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.liquidGlass
 import com.example.ui.theme.GlassMath
+import com.example.ui.theme.specularRim
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -163,6 +177,32 @@ internal fun LocalMediaGalleryScreen(
     val durationMs by playerViewModel.playbackDuration.collectAsState()
     val progress by playerViewModel.playbackProgress.collectAsState()
 
+    val context = LocalContext.current
+    val activity = remember(context) { context.findGalleryActivity() }
+    val isDarkTheme = CoveColors.isDark
+
+    LaunchedEffect(activity) {
+        activity?.window?.let { window ->
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        }
+    }
+
+    DisposableEffect(activity, isDarkTheme) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                activity?.window?.let { window ->
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !isDarkTheme
+                        isAppearanceLightNavigationBars = !isDarkTheme
+                    }
+                }
+            }
+        }
+    }
+
     var controlsVisible by remember(currentItem.id) { mutableStateOf(true) }
     var zoomedItemId by remember { mutableStateOf<Long?>(null) }
 
@@ -237,6 +277,14 @@ internal fun LocalMediaGalleryScreen(
             )
         }
 
+        com.example.ui.theme.CoveStatusBarScrim(
+            scrolled = true,
+            restingAlpha = 0.72f,
+            scrolledAlpha = 0.72f,
+            featherMultiplier = 1.6f,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
         AnimatedVisibility(
             visible = controlsVisible,
             modifier = Modifier.align(Alignment.TopCenter)
@@ -246,7 +294,12 @@ internal fun LocalMediaGalleryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 18.dp, start = 16.dp, end = 16.dp),
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(
+                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                            )
+                        )
+                        .padding(top = 10.dp, start = 16.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -277,15 +330,21 @@ internal fun LocalMediaGalleryScreen(
                             modifier = Modifier
                                 .height(42.dp)
                                 .width(160.dp)
+                                .specularRim(
+                                    target = CoveRimTarget.GALLERY_TITLE_CAPSULE,
+                                    capsule = true,
+                                    radius = 21.dp
+                                )
                                 .liquidGlass(
                                     fillColor = Color(0xFF000000),
                                     washAlpha = 0.68f,
                                     capsule = true,
                                     radius = 21.dp,
                                     borderColor = Color.White.copy(alpha = 0.16f),
-                                    borderWidth = 0.8.dp,
-                                    rimLightAlpha = 0.45f,
-                                    pressFeedback = false
+                                    borderWidth = 0.dp,
+                                    rimLightAlpha = 0f,
+                                    pressFeedback = false,
+                                    disableNativeRim = true
                                 )
                                 .padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center
@@ -644,24 +703,41 @@ private fun CoveModernVideoProgressBar(
 internal fun GalleryRoundButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    fillColor: Color = Color(0xFF000000),
+    washAlpha: Float = 0.68f,
+    iconTint: Color = Color.White,
+    borderColor: Color = Color.White.copy(alpha = 0.18f),
+    borderWidth: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     Box(
         modifier = Modifier
             .size(42.dp)
+            .specularRim(
+                target = CoveRimTarget.GALLERY_ROUND_BUTTON,
+                capsule = true,
+                radius = 21.dp
+            )
             .liquidGlass(
-                fillColor = Color(0xFF000000),
-                washAlpha = 0.68f,
+                fillColor = fillColor,
+                washAlpha = washAlpha,
                 capsule = true,
                 radius = 21.dp,
-                borderColor = Color.White.copy(alpha = 0.18f),
-                borderWidth = 0.8.dp,
-                rimLightAlpha = 0.50f,
-                pressFeedback = true
+                borderColor = borderColor,
+                borderWidth = borderWidth,
+                rimLightAlpha = 0f,
+                pressFeedback = true,
+                disableNativeRim = true
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = iconTint, modifier = Modifier.size(20.dp))
     }
+}
+
+private tailrec fun Context.findGalleryActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findGalleryActivity()
+    else -> null
 }

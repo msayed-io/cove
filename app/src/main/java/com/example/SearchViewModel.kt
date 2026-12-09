@@ -60,6 +60,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addSearchQueryToHistory(queryToAdd: String) {
+        if (!com.example.data.AppSettingsStore.current.saveSearchHistory) return
         val trimmed = queryToAdd.trim()
         if (trimmed.isEmpty()) return
         

@@ -43,6 +43,9 @@ class DownloadRepository {
     /** Guards the copy-on-write updates of [downloadsFlow] against parallel workers. */
     private val flowLock = Any()
 
+    /** Audio file names promised to downloads that have not produced their file yet. */
+    private val reservedAudioPaths = ConcurrentHashMap.newKeySet<String>()
+
     private companion object {
         /** Matches the live speed reported by yt-dlp, e.g. "at 2.35MiB/s". */
         private val SPEED_PATTERN = Pattern.compile("""at\s+([\d.]+)\s*([KMGT]?)i?B/s""", Pattern.CASE_INSENSITIVE)
@@ -128,6 +131,11 @@ class DownloadRepository {
 
                                 // Companion thumbnails and in-progress atomic replacement files are not media items.
                                 if (file.name.endsWith(".thumb.jpg") || file.name.startsWith(".cove-cover-")) continue
+                                if (file.name.startsWith(AudioPipeline.STAGING_PREFIX)) {
+                                    // Leftovers of an abandoned audio download are cleared after a day.
+                                    if (System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000L) file.delete()
+                                    continue
+                                }
 
                                 // If this path is currently being downloaded actively, do NOT replace it with a completed state from disk scan
                                 if (activePaths.contains(file.absolutePath)) {
@@ -145,6 +153,8 @@ class DownloadRepository {
                                         val titleWithExt = parts.drop(2).joinToString("_")
                                         cleanTitle = titleWithExt.substringBeforeLast(".")
                                     }
+                                } else if (isAudio) {
+                                    cleanTitle = name.substringBeforeLast(".")
                                 }
                                 if (cleanTitle.isEmpty()) {
                                     cleanTitle = name.substringBeforeLast(".")
@@ -152,16 +162,20 @@ class DownloadRepository {
 
                                 val companionThumb = File(file.parentFile, file.name.substringBeforeLast(".") + ".thumb.jpg")
                                 val thumbPath = if (companionThumb.exists()) companionThumb.absolutePath else (if (!isVideo && !isAudio) file.absolutePath else null)
+                                val metadata = DownloadMetadataStore.get(file.absolutePath)
+                                val displayTitle = metadata?.customTitle?.takeIf { it.isNotBlank() }
+                                    ?: if (isAudio) "$cleanTitle (صوت)" else cleanTitle
+                                val savedTimestamp = metadata?.downloadedAt?.takeIf { it > 0L } ?: file.lastModified()
 
                                 val item = DownloadItem(
                                     id = file.absolutePath.hashCode().toLong(),
-                                    title = if (isAudio) "$cleanTitle (صوت)" else cleanTitle,
-                                    mediaUrl = "",
+                                    title = displayTitle,
+                                    mediaUrl = metadata?.sourceUrl.orEmpty(),
                                     isVideo = isVideo,
                                     statusText = "اكتمل بنجاح",
                                     progress = 1f,
                                     localUri = file.absolutePath,
-                                    timestamp = file.lastModified(),
+                                    timestamp = savedTimestamp,
                                     thumbnailUrl = thumbPath
                                 )
                                 items.add(item)
@@ -184,24 +198,79 @@ class DownloadRepository {
     }
 
     /**
-     * Finds the largest usable YouTube thumbnail, then writes it as an attached ID3 picture.
-     * FFmpeg works on a temporary output so a processing failure never damages the downloaded audio.
+     * Turns the downloaded [source] (any container) into the final .m4a with the cover, title and
+     * artist inside. FFmpeg only normalises the container (AAC is copied untouched); the tags are
+     * then written by [Mp4Tagger], so a missing or broken FFmpeg can no longer cost the cover.
+     * The work happens on temporary files, so the final name only ever holds a complete file.
      */
-    private suspend fun embedYouTubeArtwork(
+    private suspend fun finalizeAudio(
         context: android.content.Context,
         downloadId: Long,
+        title: String,
+        artist: String,
+        source: File,
         videoUrl: String,
-        fallbackThumbnailUrl: String?,
-        audioFile: File
+        thumbnailUrl: String?,
+        outputFile: File
     ) {
-        val coverFile = downloadBestYouTubeCover(
-            context = context,
-            downloadId = downloadId,
-            videoUrl = videoUrl,
-            fallbackThumbnailUrl = fallbackThumbnailUrl
-        ) ?: throw IllegalStateException("تعذر جلب صورة غلاف صالحة")
+        val folder = outputFile.parentFile ?: throw DownloadException(false, "تعذر تحديد مسار حفظ الملف")
+        AppSettingsStore.init(context)
+        val cover = if (AppSettingsStore.current.embedAudioArtwork) {
+            prepareCover(context, downloadId, videoUrl, thumbnailUrl)
+        } else {
+            null
+        }
+        val temporary = AudioPipeline.temporaryOutput(folder, downloadId)
+        val tagged = AudioPipeline.taggedOutput(folder, downloadId)
+        try {
+            var audio: File? = null
+            var error = ""
+            for (copyAudio in listOf(true, false)) {
+                val failure = runFfmpeg(
+                    context,
+                    downloadId,
+                    AudioPipeline.ffmpegArguments(source, title, temporary, copyAudio)
+                )
+                if (failure == null && temporary.length() > 0L) {
+                    audio = temporary
+                    break
+                }
+                error = failure.orEmpty()
+                Log.w("DownloadRepository", "Audio container (copy=$copyAudio) failed: $error")
+            }
+            if (audio == null) {
+                if (AudioPipeline.hasNoAudio(error)) {
+                    throw DownloadException(false, "هذا المقطع لا يحتوي على صوت")
+                }
+                // A finished download is never thrown away because FFmpeg could not run.
+                if (!AudioPipeline.isMp4(source)) throw DownloadException(false, "تعذر تجهيز ملف الصوت")
+                audio = source
+            }
 
-        val temporaryAudio = File(audioFile.parentFile, ".cove-cover-$downloadId.tmp.mp3")
+            val result = try {
+                Mp4Tagger.write(audio, tagged, Mp4Tagger.Tags(title, artist, cover?.readBytes()))
+                Log.i("DownloadRepository", "Audio tags written: cover=${cover != null}, artist=${artist.isNotBlank()}")
+                tagged
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("DownloadRepository", "Could not write audio tags", failure)
+                audio
+            }
+            android.system.Os.rename(result.absolutePath, outputFile.absolutePath)
+        } finally {
+            cover?.delete()
+            temporary.delete()
+            tagged.delete()
+        }
+    }
+
+    /** Runs the bundled FFmpeg. Returns null on success, otherwise its error output. */
+    private suspend fun runFfmpeg(
+        context: android.content.Context,
+        downloadId: Long,
+        arguments: List<String>
+    ): String? {
         var process: Process? = null
         try {
             // This extracts the FFmpeg shared-library package from the AAR into noBackupFilesDir.
@@ -210,32 +279,15 @@ class DownloadRepository {
             val ffmpeg = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
             val ffmpegLibraryDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
             if (!ffmpeg.isFile || !ffmpegLibraryDir.isDirectory) {
-                throw IllegalStateException("FFmpeg runtime is not initialized")
+                return "FFmpeg runtime is not initialized"
             }
 
-            temporaryAudio.delete()
-            val command = listOf(
-                ffmpeg.absolutePath,
-                "-hide_banner", "-loglevel", "error", "-y",
-                "-i", audioFile.absolutePath,
-                "-i", coverFile.absolutePath,
-                "-map", "0:a:0",
-                "-map", "1:v:0",
-                "-map_metadata", "0",
-                "-c:a", "libmp3lame", "-q:a", "0",
-                "-c:v", "copy",
-                "-metadata:s:v:0", "title=Album cover",
-                "-metadata:s:v:0", "comment=Cover (front)",
-                "-disposition:v:0", "attached_pic",
-                "-id3v2_version", "3",
-                temporaryAudio.absolutePath
-            )
             val libraryPaths = listOf(
                 context.applicationInfo.nativeLibraryDir,
                 ffmpegLibraryDir.absolutePath,
                 File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib").absolutePath
             )
-            val ffmpegProcess = ProcessBuilder(command)
+            val running = ProcessBuilder(listOf(ffmpeg.absolutePath) + arguments)
                 .redirectErrorStream(true)
                 .apply {
                     environment()["LD_LIBRARY_PATH"] = libraryPaths.joinToString(File.pathSeparator)
@@ -243,36 +295,66 @@ class DownloadRepository {
                     environment()["HOME"] = context.noBackupFilesDir.absolutePath
                 }
                 .start()
-            process = ffmpegProcess
-            activeArtworkProcesses[downloadId] = ffmpegProcess
+            process = running
+            activeArtworkProcesses[downloadId] = running
 
-            val processOutput = ffmpegProcess.inputStream.bufferedReader().use { it.readText() }
-            val exitCode = ffmpegProcess.waitFor()
+            val output = running.inputStream.bufferedReader().use { it.readText() }
+            val exitCode = running.waitFor()
             currentCoroutineContext().ensureActive()
             if (isCancelledByUser(downloadId)) {
                 throw kotlinx.coroutines.CancellationException("تم إلغاء التنزيل")
             }
-            if (exitCode != 0) {
-                throw IllegalStateException("FFmpeg artwork merge exited with $exitCode: ${processOutput.takeLast(800)}")
+            return if (exitCode == 0) null else "exit $exitCode: ${output.takeLast(800)}"
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (isCancelledByUser(downloadId)) {
+                throw kotlinx.coroutines.CancellationException("تم إلغاء التنزيل")
             }
-            if (!temporaryAudio.isFile || temporaryAudio.length() == 0L || !hasEmbeddedArtwork(temporaryAudio)) {
-                throw IllegalStateException("تعذر التحقق من الغلاف المضمّن في ملف الصوت الناتج")
-            }
-
-            // Same-directory rename is atomic and replaces the original only after validation.
-            android.system.Os.rename(temporaryAudio.absolutePath, audioFile.absolutePath)
+            return error.message ?: error.toString()
         } finally {
             process?.let { running ->
                 activeArtworkProcesses.remove(downloadId, running)
                 running.destroy()
             }
-            coverFile.delete()
-            temporaryAudio.delete()
         }
     }
 
-    /** Downloads YouTube's best available stills and returns the largest valid image. */
-    private suspend fun downloadBestYouTubeCover(
+    /** The best cover available as a JPEG, or null: a missing cover never fails the download. */
+    private suspend fun prepareCover(
+        context: android.content.Context,
+        downloadId: Long,
+        videoUrl: String,
+        thumbnailUrl: String?
+    ): File? = try {
+        downloadBestCover(context, downloadId, videoUrl, thumbnailUrl)?.let(::asJpeg)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w("DownloadRepository", "Could not prepare the audio cover", error)
+        null
+    }
+
+    /** Players read JPEG covers reliably; WebP/PNG thumbnails are converted first. */
+    private fun asJpeg(image: File): File? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(image.absolutePath, bounds)
+        if (bounds.outMimeType == "image/jpeg") return image
+
+        val bitmap = BitmapFactory.decodeFile(image.absolutePath)
+        val jpeg = bitmap?.let {
+            val target = File(image.parentFile, image.nameWithoutExtension + "-cover.jpg")
+            java.io.FileOutputStream(target).use { out ->
+                it.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            target
+        }
+        image.delete()
+        return jpeg
+    }
+
+    /** Tries YouTube's best stills (when it is a YouTube link) plus the given thumbnail; keeps the largest. */
+    private suspend fun downloadBestCover(
         context: android.content.Context,
         downloadId: Long,
         videoUrl: String,
@@ -338,7 +420,7 @@ class DownloadRepository {
                     if (error is kotlinx.coroutines.CancellationException || isCancelledByUser(downloadId)) {
                         throw kotlinx.coroutines.CancellationException("تم إلغاء التنزيل")
                     }
-                    Log.w("DownloadRepository", "Could not fetch YouTube cover candidate $candidate", error)
+                    Log.w("DownloadRepository", "Could not fetch cover candidate $candidate", error)
                 } finally {
                     activeCalls.remove(downloadId)
                     if (!keepFile) file.delete()
@@ -349,19 +431,6 @@ class DownloadRepository {
             throw cancelled
         }
         return bestFile
-    }
-
-    private fun hasEmbeddedArtwork(file: File): Boolean {
-        val retriever = android.media.MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.absolutePath)
-            retriever.embeddedPicture?.isNotEmpty() == true
-        } catch (error: Exception) {
-            Log.w("DownloadRepository", "Could not verify embedded audio artwork", error)
-            false
-        } finally {
-            runCatching { retriever.release() }
-        }
     }
 
     private fun isYouTubeUrl(url: String): Boolean {
@@ -414,12 +483,13 @@ class DownloadRepository {
                     val author = json["author_name"]?.jsonPrimitive?.content ?: ""
                     val thumbnailUrl = "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
                     val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+                    val originalSourceUrl = url.trim().ifBlank { watchUrl }
                     return@withContext com.example.domain.ScrapedMedia(
                         title = title,
                         mediaUrl = watchUrl,
                         isVideo = true,
                         thumbnailUrl = thumbnailUrl,
-                        sourceUrl = watchUrl,
+                        sourceUrl = originalSourceUrl,
                         items = listOf(com.example.domain.ScrapedItem(watchUrl, true, thumbnailUrl, title))
                     )
                 }
@@ -428,6 +498,29 @@ class DownloadRepository {
             Log.e("DownloadRepository", "YouTube oEmbed fallback failed: ${e.message}")
         }
         null
+    }
+
+    /** The channel name of a YouTube link (oEmbed, one tiny request), or "" when unknown. */
+    private suspend fun fetchYouTubeChannelName(url: String): String = withContext(Dispatchers.IO) {
+        try {
+            val videoId = extractYouTubeVideoId(url) ?: return@withContext ""
+            val request = Request.Builder()
+                .url("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            val client = com.example.api.NetworkModule.okHttpClient.newBuilder()
+                .callTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use ""
+                val body = response.body?.string() ?: return@use ""
+                com.example.api.NetworkModule.json.parseToJsonElement(body).jsonObject["author_name"]
+                    ?.jsonPrimitive?.content.orEmpty()
+            }
+        } catch (e: Exception) {
+            Log.w("DownloadRepository", "Could not read the channel name: ${e.message}")
+            ""
+        }
     }
 
     suspend fun fetchYouTubeStreamFromPiped(videoId: String, isVideo: Boolean, isAudioOnly: Boolean): String? = withContext(Dispatchers.IO) {
@@ -567,7 +660,17 @@ class DownloadRepository {
         null
     }
 
-    suspend fun resolveDirectUrl(context: android.content.Context, url: String, isVideo: Boolean, isAudioOnly: Boolean): String? = withContext(Dispatchers.IO) {
+    /**
+     * [onUploader] (audio downloads only) receives the channel/uploader name the extractor already
+     * knows, so the artist costs no extra request.
+     */
+    suspend fun resolveDirectUrl(
+        context: android.content.Context,
+        url: String,
+        isVideo: Boolean,
+        isAudioOnly: Boolean,
+        onUploader: ((String) -> Unit)? = null
+    ): String? = withContext(Dispatchers.IO) {
         val lowerUrl = url.lowercase()
         val isYouTube = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
 
@@ -576,6 +679,8 @@ class DownloadRepository {
             try {
                 val streamExtractor = org.schabi.newpipe.extractor.ServiceList.YouTube.getStreamExtractor(url)
                 streamExtractor.fetchPage()
+                runCatching { streamExtractor.uploaderName }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { onUploader?.invoke(it) }
 
                 if (isAudioOnly) {
                     val audioStreams = streamExtractor.audioStreams
@@ -587,9 +692,21 @@ class DownloadRepository {
                         return@withContext bestAudio.content
                     }
                 } else if (isVideo) {
+                    AppSettingsStore.init(context)
+                    val maxHeight = AppSettingsStore.current.videoQuality.maxHeight
                     val videoStreams = streamExtractor.videoStreams
+                    val heightFiltered = if (maxHeight != null) {
+                        videoStreams?.filter { stream ->
+                            val parsedHeight = Regex("(\\d+)").find(stream.getResolution() ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            parsedHeight == null || parsedHeight <= maxHeight
+                        }
+                    } else {
+                        videoStreams
+                    }
                     // Prioritize muxed formats (formats with both video and audio)
-                    val muxedVideo = videoStreams?.firstOrNull { it.getFormat()?.getName()?.contains("mp4", true) == true && !it.isVideoOnly }
+                    val muxedVideo = heightFiltered?.firstOrNull { it.getFormat()?.getName()?.contains("mp4", true) == true && !it.isVideoOnly }
+                        ?: heightFiltered?.firstOrNull { !it.isVideoOnly }
+                        ?: videoStreams?.firstOrNull { it.getFormat()?.getName()?.contains("mp4", true) == true && !it.isVideoOnly }
                         ?: videoStreams?.firstOrNull { !it.isVideoOnly }
                         ?: videoStreams?.firstOrNull { it.getFormat()?.getName()?.contains("mp4", true) == true }
                         ?: videoStreams?.firstOrNull()
@@ -609,6 +726,8 @@ class DownloadRepository {
                 } catch (e: Exception) {
                     Log.e("DownloadRepository", "YoutubeDL init error", e)
                 }
+                AppSettingsStore.init(context)
+                val maxHeight = AppSettingsStore.current.videoQuality.maxHeight
                 val request = YoutubeDLRequest(url)
                 request.addOption("--extractor-args", "youtube:player_client=tv_embedded,mweb,ios,tv")
                 request.addOption("--no-check-certificates")
@@ -617,10 +736,15 @@ class DownloadRepository {
                 if (isAudioOnly) {
                     request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                 } else {
-                    // Only request single stream containing both video AND audio (or single best muxed stream)
-                    request.addOption("-f", "best[ext=mp4]/best[vcodec!=none][acodec!=none]/best")
+                    val formatSpec = if (maxHeight != null) {
+                        "best[height<=$maxHeight][ext=mp4]/best[ext=mp4]/best[vcodec!=none][acodec!=none]/best"
+                    } else {
+                        "best[ext=mp4]/best[vcodec!=none][acodec!=none]/best"
+                    }
+                    request.addOption("-f", formatSpec)
                 }
                 val info = YoutubeDL.getInstance().getInfo(request)
+                info.uploader?.takeIf { it.isNotBlank() }?.let { onUploader?.invoke(it) }
                 var directUrl = info.url
                 if (directUrl == null && info.formats != null) {
                     directUrl = info.formats?.lastOrNull { (it.ext == "mp4" || it.ext == "m4a") && it.vcodec != "none" && it.acodec != "none" }?.url
@@ -679,10 +803,12 @@ class DownloadRepository {
         isVideo: Boolean,
         isAudioOnly: Boolean,
         thumbnailUrl: String? = null,
-        preferredPath: String? = null
+        preferredPath: String? = null,
+        sourceUrl: String = url
     ): DownloadItem {
         downloadsFlow.value.firstOrNull { it.id == downloadId }?.let { return it }
 
+        val effectiveSourceUrl = sourceUrl.ifBlank { url }
         val item = buildDownloadItem(
             context = context,
             downloadId = downloadId,
@@ -691,7 +817,8 @@ class DownloadRepository {
             isVideo = isVideo,
             isAudioOnly = isAudioOnly,
             thumbnailUrl = thumbnailUrl,
-            preferredPath = preferredPath
+            preferredPath = preferredPath,
+            sourceUrl = effectiveSourceUrl
         )
 
         synchronized(flowLock) {
@@ -716,32 +843,57 @@ class DownloadRepository {
         isVideo: Boolean,
         isAudioOnly: Boolean,
         thumbnailUrl: String?,
-        preferredPath: String? = null
+        preferredPath: String? = null,
+        sourceUrl: String = url
     ): DownloadItem {
         val outputFile = if (!preferredPath.isNullOrBlank()) {
             File(preferredPath)
         } else {
-            val extension = if (isAudioOnly) "mp3" else (if (isVideo) "mp4" else "jpg")
-            val sanitizedTitle = title.take(30).replace(Regex("[^\\w\\s\\u0600-\\u06FF]"), "").trim()
-            val fileName = "Media_${System.currentTimeMillis()}_$sanitizedTitle.$extension"
-
             val coveDir = getCoveBaseDir(context)
             val subDirName = if (isAudioOnly) "Cove Audio" else (if (isVideo) "Cove Video" else "Cove Image")
             val targetDir = File(coveDir, subDirName)
             if (!targetDir.exists()) {
                 targetDir.mkdirs()
             }
-            File(targetDir, fileName)
+
+            if (isAudioOnly) {
+                // Real title, no "Media_<time>" prefix; numbered only when the name is taken.
+                AudioPipeline.reserveFile(targetDir, title) { candidate ->
+                    downloadsFlow.value.none { it.localUri == candidate.absolutePath } &&
+                        reservedAudioPaths.add(candidate.absolutePath)
+                }
+            } else {
+                val extension = if (isVideo) "mp4" else "jpg"
+                // Instagram titles are captions (long, multi-line), so they have their own rules.
+                val sanitizedTitle = if (InstagramTitle.isInstagramSource(sourceUrl)) {
+                    InstagramTitle.fileStem(title)
+                } else {
+                    title.take(30).replace(Regex("[^\\w\\s\\u0600-\\u06FF]"), "").trim()
+                }
+                val fileName = "Media_${System.currentTimeMillis()}_$sanitizedTitle.$extension"
+                File(targetDir, fileName)
+            }
         }
 
+        val displayTitle = if (isAudioOnly) "$title (صوت)" else title
+        val effectiveSourceUrl = sourceUrl.ifBlank { url }
+        val now = System.currentTimeMillis()
+        DownloadMetadataStore.save(
+            path = outputFile.absolutePath,
+            sourceUrl = effectiveSourceUrl,
+            customTitle = displayTitle,
+            downloadedAt = now,
+            context = context
+        )
         return DownloadItem(
             id = downloadId,
-            title = if (isAudioOnly) "$title (صوت)" else title,
-            mediaUrl = url,
+            title = displayTitle,
+            mediaUrl = effectiveSourceUrl,
             isVideo = isVideo && !isAudioOnly,
             statusText = "جاري التحضير...",
             progress = 0f,
             localUri = outputFile.absolutePath,
+            timestamp = now,
             thumbnailUrl = thumbnailUrl
         )
     }
@@ -788,8 +940,10 @@ class DownloadRepository {
         thumbnailUrl: String? = null,
         taskId: Long? = null,
         outputPathOverride: String? = null,
+        sourceUrl: String = url,
         onTelemetry: (suspend (DownloadTelemetry) -> Unit)? = null
     ): DownloadItem = withContext(Dispatchers.IO) {
+        val effectiveSourceUrl = sourceUrl.ifBlank { url }
         // Reuse the entry registered by the UI/worker, otherwise create one exactly
         // like before (same naming, same folders, same ordering).
         val newItem = taskId?.let { id -> downloadsFlow.value.firstOrNull { it.id == id } }
@@ -803,7 +957,8 @@ class DownloadRepository {
                     isVideo = isVideo,
                     isAudioOnly = isAudioOnly,
                     thumbnailUrl = thumbnailUrl,
-                    preferredPath = outputPathOverride
+                    preferredPath = outputPathOverride,
+                    sourceUrl = effectiveSourceUrl
                 )
                 synchronized(flowLock) {
                     val currentList = downloadsFlow.value.toMutableList()
@@ -827,62 +982,49 @@ class DownloadRepository {
         updateItem(downloadId) { it.copy(statusText = "جاري التحضير...") }
 
         try {
-            // Keep v1.2.12's direct-resolution-first download flow for audio and video.
-            val youtubeAudio = isAudioOnly && isYouTubeUrl(url)
-            var targetUrl = url
-            var isResolvedDirect = isDirectFileUrl(url)
-
-            if (!isResolvedDirect) {
-                val resolved = resolveDirectUrl(context, url, isVideo, isAudioOnly)
-                if (resolved != null) {
-                    targetUrl = resolved
-                    isResolvedDirect = true
-                    Log.d("DownloadRepository", "Resolved direct stream URL: $targetUrl")
-                }
-            }
-
-            if (isResolvedDirect) {
-                downloadDirectStream(
-                    downloadId = downloadId,
-                    targetUrl = targetUrl,
-                    outputFile = outputFile,
-                    isVideo = isVideo,
-                    isAudioOnly = isAudioOnly,
-                    onTelemetry = onTelemetry
-                )
+            if (isAudioOnly) {
+                downloadAudio(context, downloadId, title, url, thumbnailUrl, outputFile, onTelemetry)
+                reservedAudioPaths.remove(outputFile.absolutePath)
             } else {
-                downloadWithYoutubeDl(
-                    context = context,
-                    downloadId = downloadId,
-                    targetUrl = targetUrl,
-                    originalUrl = url,
-                    outputFile = outputFile,
-                    isVideo = isVideo,
-                    isAudioOnly = isAudioOnly,
-                    onTelemetry = onTelemetry
-                )
-            }
+                // Keep v1.2.12's direct-resolution-first download flow.
+                var targetUrl = url
+                var isResolvedDirect = isDirectFileUrl(url)
 
-            // Merge a high-resolution YouTube cover into the MP3 after the audio has been
-            // safely downloaded. Artwork failures never discard the working audio file.
-            if (youtubeAudio && outputFile.exists() && !hasEmbeddedArtwork(outputFile)) {
-                try {
-                    embedYouTubeArtwork(
+                if (!isResolvedDirect) {
+                    val resolved = resolveDirectUrl(context, url, isVideo, isAudioOnly)
+                    if (resolved != null) {
+                        targetUrl = resolved
+                        isResolvedDirect = true
+                        Log.d("DownloadRepository", "Resolved direct stream URL: $targetUrl")
+                    }
+                }
+
+                if (isResolvedDirect) {
+                    downloadDirectStream(
+                        downloadId = downloadId,
+                        targetUrl = targetUrl,
+                        outputFile = outputFile,
+                        isVideo = isVideo,
+                        isAudioOnly = isAudioOnly,
+                        onTelemetry = onTelemetry
+                    )
+                } else {
+                    downloadWithYoutubeDl(
                         context = context,
                         downloadId = downloadId,
-                        videoUrl = url,
-                        fallbackThumbnailUrl = thumbnailUrl,
-                        audioFile = outputFile
+                        targetUrl = targetUrl,
+                        originalUrl = url,
+                        outputFile = outputFile,
+                        isVideo = isVideo,
+                        isAudioOnly = isAudioOnly,
+                        onTelemetry = onTelemetry
                     )
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (artworkError: Exception) {
-                    Log.e("DownloadRepository", "Audio downloaded; cover embedding failed without cancelling the audio download", artworkError)
                 }
             }
 
-            // Keep companion thumbnails for non-YouTube media. YouTube audio uses embedded art only.
-            if (!youtubeAudio && !thumbnailUrl.isNullOrEmpty() && outputFile.exists()) {
+            // Companion thumbnails are for video and photos only: audio carries its cover inside.
+            AppSettingsStore.init(context)
+            if (AppSettingsStore.current.saveCompanionThumbnails && !isAudioOnly && !thumbnailUrl.isNullOrEmpty() && outputFile.exists()) {
                 try {
                     val companionThumb = File(outputFile.parentFile, outputFile.name.substringBeforeLast(".") + ".thumb.jpg")
                     if (!companionThumb.exists()) {
@@ -906,8 +1048,8 @@ class DownloadRepository {
             }
 
             // Complete
-            val finalThumb = if (youtubeAudio) {
-                null
+            val finalThumb = if (isAudioOnly) {
+                thumbnailUrl?.takeIf { it.isNotBlank() }
             } else if (!thumbnailUrl.isNullOrEmpty()) {
                 val companionThumb = File(outputFile.parentFile, outputFile.name.substringBeforeLast(".") + ".thumb.jpg")
                 if (companionThumb.exists()) companionThumb.absolutePath else thumbnailUrl
@@ -916,11 +1058,22 @@ class DownloadRepository {
             } else null
 
             val finalBytes = if (outputFile.exists()) outputFile.length() else -1L
+            val completedAt = System.currentTimeMillis()
+            val persistedSourceUrl = effectiveSourceUrl.ifBlank { newItem.mediaUrl }.ifBlank { url }
+            DownloadMetadataStore.save(
+                path = outputFile.absolutePath,
+                sourceUrl = persistedSourceUrl,
+                customTitle = newItem.title,
+                downloadedAt = completedAt,
+                context = context
+            )
             updateItem(downloadId) {
                 it.copy(
+                    mediaUrl = persistedSourceUrl,
                     progress = 1f,
                     statusText = "اكتمل بنجاح",
                     thumbnailUrl = finalThumb,
+                    timestamp = completedAt,
                     bytesDownloaded = finalBytes,
                     totalBytes = if (finalBytes > 0) finalBytes else -1L,
                     speedBytesPerSec = -1L,
@@ -951,18 +1104,173 @@ class DownloadRepository {
             return@withContext newItem.copy(thumbnailUrl = finalThumb)
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Cooperative cancellation — never reported as a failure.
+            if (isAudioOnly && isCancelledByUser(downloadId)) {
+                outputFile.parentFile?.let { AudioPipeline.deleteStaging(it, downloadId) }
+            }
             throw e
         } catch (e: Exception) {
             Log.e("DownloadRepository", "Download failed for $url", e)
 
             val cancelled = isCancelledByUser(downloadId)
             val message = if (cancelled) "تم إلغاء التنزيل" else "فشل التحميل: ${e.message}"
+            // Audio working files are kept only while a retry can still resume them.
+            if (isAudioOnly && (cancelled || !isRetryable(e))) {
+                outputFile.parentFile?.let { AudioPipeline.deleteStaging(it, downloadId) }
+            }
             updateItem(downloadId) { it.copy(statusText = message) }
 
             throw DownloadException(
                 retryable = !cancelled && isRetryable(e),
                 message = message
             )
+        }
+    }
+
+    /**
+     * Every audio-only download, from any source: fetch the source stream into a hidden working
+     * file, then build the finished .m4a from it.
+     */
+    private suspend fun downloadAudio(
+        context: android.content.Context,
+        downloadId: Long,
+        title: String,
+        url: String,
+        thumbnailUrl: String?,
+        outputFile: File,
+        onTelemetry: (suspend (DownloadTelemetry) -> Unit)?
+    ) {
+        val folder = outputFile.parentFile ?: throw DownloadException(false, "تعذر تحديد مسار حفظ الملف")
+        var artist = ""
+        val streamUrl = if (isDirectFileUrl(url)) url else resolveDirectUrl(context, url, false, true) { artist = it }
+        val staging = AudioPipeline.stagingFile(folder, downloadId, streamUrl ?: url)
+
+        if (streamUrl != null) {
+            fetchAudioStream(downloadId, streamUrl, staging, onTelemetry)
+        } else {
+            downloadWithYoutubeDl(
+                context = context,
+                downloadId = downloadId,
+                targetUrl = url,
+                originalUrl = url,
+                outputFile = staging,
+                isVideo = false,
+                isAudioOnly = true,
+                onTelemetry = onTelemetry
+            )
+        }
+        val source = AudioPipeline.downloadedSource(staging)
+            ?: throw DownloadException(true, "لم يكتمل تنزيل ملف الصوت")
+
+        val status = "جاري إضافة الغلاف والاسم..."
+        updateItem(downloadId) { it.copy(progress = -1f, statusText = status, speedBytesPerSec = -1L, etaSeconds = -1L) }
+        emitTelemetry(onTelemetry, DownloadTelemetry(progress = -1f, statusText = status))
+
+        if (artist.isBlank()) artist = fetchYouTubeChannelName(url)
+        finalizeAudio(context, downloadId, title, artist, source, url, thumbnailUrl, outputFile)
+        AudioPipeline.deleteStaging(folder, downloadId)
+    }
+
+    /** YouTube's media servers are read in ranges (full speed); everything else in one request. */
+    private suspend fun fetchAudioStream(
+        downloadId: Long,
+        streamUrl: String,
+        target: File,
+        onTelemetry: (suspend (DownloadTelemetry) -> Unit)?
+    ) {
+        if (AudioPipeline.needsRangedDownload(streamUrl)) {
+            try {
+                downloadAudioInRanges(downloadId, streamUrl, target, onTelemetry)
+                return
+            } catch (rejected: AudioPipeline.RangeRejected) {
+                if (rejected.code >= 500 || rejected.code == 429 || rejected.code == 408) {
+                    throw DownloadException(true, "فشل الاتصال بالخادم: رمز الخطأ ${rejected.code}")
+                }
+                // A server that refuses ranges still gets the previous single request.
+                Log.w("DownloadRepository", "Ranged audio download refused: HTTP ${rejected.code}")
+                target.delete()
+            }
+        }
+        downloadDirectStream(
+            downloadId = downloadId,
+            targetUrl = streamUrl,
+            outputFile = target,
+            isVideo = false,
+            isAudioOnly = true,
+            onTelemetry = onTelemetry
+        )
+    }
+
+    private suspend fun downloadAudioInRanges(
+        downloadId: Long,
+        streamUrl: String,
+        target: File,
+        onTelemetry: (suspend (DownloadTelemetry) -> Unit)?
+    ) {
+        var lastProgressUpdate = 0L
+        var lastSpeedSampleAt = System.currentTimeMillis()
+        var lastSpeedSampleBytes = if (target.exists()) target.length() else 0L
+        var speed = -1L
+        val statusText = "جاري تحميل الصوت..."
+
+        try {
+            AudioPipeline.downloadInRanges(
+                target = target,
+                fetch = { range ->
+                    if (isCancelledByUser(downloadId)) {
+                        throw kotlinx.coroutines.CancellationException("تم إلغاء التنزيل")
+                    }
+                    val request = Request.Builder()
+                        .url(streamUrl)
+                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+                        .header("Range", range)
+                        .build()
+                    val call = com.example.api.NetworkModule.okHttpClient.newCall(request)
+                    activeCalls[downloadId] = call
+                    val response = call.execute()
+                    AudioPipeline.RangeReply(
+                        code = response.code,
+                        contentRange = response.header("Content-Range"),
+                        body = response.body?.byteStream() ?: ByteArray(0).inputStream(),
+                        onClose = response
+                    )
+                }
+            ) { downloaded, total ->
+                val now = System.currentTimeMillis()
+                val sampleElapsed = now - lastSpeedSampleAt
+                if (sampleElapsed >= 500L) {
+                    speed = ((downloaded - lastSpeedSampleBytes) * 1000L) / sampleElapsed
+                    lastSpeedSampleAt = now
+                    lastSpeedSampleBytes = downloaded
+                }
+                if (now - lastProgressUpdate > 200) {
+                    lastProgressUpdate = now
+                    val progress = if (total > 0L) downloaded.toFloat() / total.toFloat() else -1f
+                    val eta = if (speed > 0L && total > 0L) (total - downloaded) / speed else -1L
+                    updateItem(downloadId) {
+                        it.copy(
+                            progress = progress,
+                            statusText = statusText,
+                            bytesDownloaded = downloaded,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    }
+                    emitTelemetry(
+                        onTelemetry,
+                        DownloadTelemetry(
+                            progress = progress,
+                            bytesDownloaded = downloaded,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta,
+                            statusText = statusText
+                        )
+                    )
+                }
+            }
+        } finally {
+            activeCalls.remove(downloadId)
         }
     }
 
@@ -1131,15 +1439,18 @@ class DownloadRepository {
         request.addOption("--concurrent-fragments", "16")
 
         if (isAudioOnly) {
-            request.addOption("-f", "bestaudio/best")
-            request.addOption("--extract-audio")
-            request.addOption("--audio-format", "mp3")
-            request.addOption("--audio-quality", "0")
-            request.addOption("--embed-thumbnail")
-            request.addOption("--add-metadata")
+            // Only the source is fetched here (AAC preferred); finalizeAudio builds the .m4a.
+            request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+            request.addOption("--fixup", "never")
         } else if (isVideo) {
-            // Critical: download highest quality MP4 format containing BOTH audio and video, or merge via best format
-            request.addOption("-f", "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
+            AppSettingsStore.init(context)
+            val maxHeight = AppSettingsStore.current.videoQuality.maxHeight
+            val videoFormatSpec = if (maxHeight != null) {
+                "bestvideo[height<=$maxHeight][ext=mp4]+bestaudio[ext=m4a]/best[height<=$maxHeight][ext=mp4]/best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            } else {
+                "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            }
+            request.addOption("-f", videoFormatSpec)
             request.addOption("--merge-output-format", "mp4")
         }
 
@@ -1153,7 +1464,8 @@ class DownloadRepository {
             Log.w("DownloadRepository", "Failed to check ffmpeg package dir", e)
         }
 
-        request.addOption("-o", outputFile.absolutePath)
+        // For audio, outputFile is the working-file stem and yt-dlp appends the real extension.
+        request.addOption("-o", if (isAudioOnly) "${outputFile.absolutePath}.%(ext)s" else outputFile.absolutePath)
 
         var lastProgressUpdate = 0L
         var lastSizeSampleAt = System.currentTimeMillis()
@@ -1239,14 +1551,18 @@ class DownloadRepository {
                     Log.w("DownloadRepository", "Failed to reset partial file before fallback", t)
                 }
 
-                downloadDirectStream(
-                    downloadId = downloadId,
-                    targetUrl = emergencyUrl,
-                    outputFile = outputFile,
-                    isVideo = isVideo,
-                    isAudioOnly = isAudioOnly,
-                    onTelemetry = onTelemetry
-                )
+                if (isAudioOnly) {
+                    fetchAudioStream(downloadId, emergencyUrl, outputFile, onTelemetry)
+                } else {
+                    downloadDirectStream(
+                        downloadId = downloadId,
+                        targetUrl = emergencyUrl,
+                        outputFile = outputFile,
+                        isVideo = isVideo,
+                        isAudioOnly = isAudioOnly,
+                        onTelemetry = onTelemetry
+                    )
+                }
             } finally {
                 telemetryChannel.close()
                 telemetryCollector.join()
@@ -1316,6 +1632,87 @@ class DownloadRepository {
         }
     }
 
+    fun renameItem(context: android.content.Context?, id: Long, newTitleInput: String): Boolean {
+        val cleanDisplayTitle = newTitleInput.trim()
+        if (cleanDisplayTitle.isEmpty()) return false
+
+        val item = downloadsFlow.value.find { it.id == id } ?: return false
+        val currentPath = item.localUri ?: return false
+        val oldFile = File(currentPath)
+        if (!oldFile.exists()) return false
+
+        val parentDir = oldFile.parentFile ?: return false
+        val extension = oldFile.extension
+        val sanitizedBase = cleanDisplayTitle
+            .replace(Regex("[\\\\/:*?\"<>|]"), "")
+            .trim()
+            .take(80)
+            .dropLastWhile { it.isHighSurrogate() } // never keep half of an emoji
+            .ifBlank { "Media_${System.currentTimeMillis()}" }
+
+        val targetName = if (extension.isNotEmpty()) "$sanitizedBase.$extension" else sanitizedBase
+        var newFile = File(parentDir, targetName)
+
+        if (newFile.absolutePath != oldFile.absolutePath && newFile.exists()) {
+            val uniqueBase = "${sanitizedBase}_${System.currentTimeMillis() % 10000}"
+            val uniqueName = if (extension.isNotEmpty()) "$uniqueBase.$extension" else uniqueBase
+            newFile = File(parentDir, uniqueName)
+        }
+
+        val renamedOnDisk = if (newFile.absolutePath == oldFile.absolutePath) {
+            true
+        } else {
+            runCatching { oldFile.renameTo(newFile) }.getOrDefault(false)
+        }
+        if (!renamedOnDisk) return false
+
+        // Keep companion thumbnail synced with the new file base name if present.
+        var updatedThumbUrl = item.thumbnailUrl
+        val oldCompanionThumb = File(parentDir, oldFile.nameWithoutExtension + ".thumb.jpg")
+        val newCompanionThumb = File(parentDir, newFile.nameWithoutExtension + ".thumb.jpg")
+        if (oldCompanionThumb.exists() && oldCompanionThumb.absolutePath != newCompanionThumb.absolutePath) {
+            runCatching { oldCompanionThumb.renameTo(newCompanionThumb) }
+        }
+        if (newCompanionThumb.exists()) {
+            updatedThumbUrl = newCompanionThumb.absolutePath
+        } else if (item.thumbnailUrl == oldFile.absolutePath) {
+            updatedThumbUrl = newFile.absolutePath
+        }
+
+        reservedAudioPaths.remove(oldFile.absolutePath)
+        DownloadMetadataStore.migrate(
+            oldPath = oldFile.absolutePath,
+            newPath = newFile.absolutePath,
+            newCustomTitle = cleanDisplayTitle,
+            context = context
+        )
+
+        synchronized(flowLock) {
+            val currentList = downloadsFlow.value.toMutableList()
+            val index = currentList.indexOfFirst { it.id == id }
+            if (index != -1) {
+                currentList[index] = currentList[index].copy(
+                    title = cleanDisplayTitle,
+                    localUri = newFile.absolutePath,
+                    thumbnailUrl = updatedThumbUrl
+                )
+                downloadsFlow.value = currentList
+            }
+        }
+
+        if (context != null) {
+            runCatching {
+                android.media.MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(oldFile.absolutePath, newFile.absolutePath),
+                    null,
+                    null
+                )
+            }
+        }
+        return true
+    }
+
     fun deleteItem(id: Long) {
         val item = downloadsFlow.value.find { it.id == id }
 
@@ -1328,10 +1725,16 @@ class DownloadRepository {
         }
 
         item?.localUri?.let { path ->
+            reservedAudioPaths.remove(path)
+            DownloadMetadataStore.remove(path)
             try {
                 val file = File(path)
                 if (file.exists()) {
                     file.delete()
+                }
+                val companionThumb = File(file.parentFile, file.nameWithoutExtension + ".thumb.jpg")
+                if (companionThumb.exists()) {
+                    companionThumb.delete()
                 }
             } catch (e: Exception) {
                 Log.e("DownloadRepository", "Failed to delete file on disk", e)
@@ -1405,8 +1808,15 @@ class DownloadRepository {
                     SocialMediaPostResolver.resolveInstagramPage(html, postCode)
                 } ?: return null
 
+                // Instagram posts are named after their caption; the platform label remains the
+                // fallback for posts without one. Threads keeps its previous naming.
+                val captionTitle = if (isThreads) null else InstagramTitle.fromCaption(resolvedItems.first().caption)
                 val items = resolvedItems.mapIndexed { index, item ->
-                    val itemTitle = if (resolvedItems.size > 1) "$platformTitle ${index + 1}" else platformTitle
+                    val itemTitle = when {
+                        resolvedItems.size == 1 -> captionTitle ?: platformTitle
+                        captionTitle != null -> InstagramTitle.numbered(captionTitle, index + 1)
+                        else -> "$platformTitle ${index + 1}"
+                    }
                     com.example.domain.ScrapedItem(
                         url = item.url,
                         isVideo = item.isVideo,
@@ -1416,12 +1826,15 @@ class DownloadRepository {
                 }
                 val first = items.firstOrNull() ?: return null
                 return com.example.domain.ScrapedMedia(
-                    title = platformTitle,
+                    title = captionTitle ?: platformTitle,
                     mediaUrl = first.url,
                     isVideo = first.isVideo,
                     thumbnailUrl = first.thumbnailUrl,
-                    sourceUrl = pageUrl,
-                    items = items
+                    sourceUrl = pageUrl.trim(),
+                    items = items,
+                    // Screen the same text as before: the substring-based content filter would
+                    // reject ordinary captions (for example "السعودية" contains "عود").
+                    filterTitle = platformTitle
                 )
             }
         } catch (e: Exception) {
@@ -1573,13 +1986,18 @@ class DownloadRepository {
             val ext = info.ext?.lowercase() ?: ""
             val isVideoInfo = ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "webp" && ext != "gif"
 
+            // For Instagram yt-dlp's title is only "Video by <user>"; the caption is `description`.
+            val extractorTitle = info.title ?: "بدون عنوان"
+            val captionTitle = if (isInstagramUrl) InstagramTitle.fromCaption(info.description) else null
+
             return@withContext com.example.domain.ScrapedMedia(
-                title = info.title ?: "بدون عنوان",
+                title = captionTitle ?: extractorTitle,
                 mediaUrl = url,
                 isVideo = isVideoInfo,
                 thumbnailUrl = info.thumbnail ?: "",
                 sourceUrl = url,
-                items = listOf(com.example.domain.ScrapedItem(url, isVideoInfo, info.thumbnail ?: "", info.title ?: ""))
+                items = listOf(com.example.domain.ScrapedItem(url, isVideoInfo, info.thumbnail ?: "", captionTitle ?: info.title ?: "")),
+                filterTitle = extractorTitle
             )
         } catch (e: Exception) {
             Log.e("DownloadRepository", "Failed to fetch media info for url: $url", e)

@@ -138,7 +138,7 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                     } else {
                         // For non-YouTube links, use our super fast and robust scraper
                         val media = downloadRepository.fetchMediaInfo(input)
-                        if (ContentFilter.containsBlockedContent(media.title)) {
+                        if (ContentFilter.containsBlockedContent(media.filterTitle)) {
                             _scrapingState.value = ScrapingState.Error("عذراً، تم حظر هذا المحتوى لتضمينه مواد موسيقية/أغاني.")
                             return@launch
                         }
@@ -156,12 +156,27 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun downloadMedia(media: ScrapedMedia) {
-        downloadUrl(media.title, media.mediaUrl, media.isVideo, false, media.thumbnailUrl)
+        downloadUrl(
+            title = media.title,
+            url = media.mediaUrl,
+            isVideo = media.isVideo,
+            isAudioOnly = false,
+            thumbnailUrl = media.thumbnailUrl,
+            sourceUrl = media.sourceUrl.ifBlank { media.mediaUrl }
+        )
     }
 
-    fun downloadUrl(title: String, url: String, isVideo: Boolean, isAudioOnly: Boolean, thumbnailUrl: String? = null) {
+    fun downloadUrl(
+        title: String,
+        url: String,
+        isVideo: Boolean,
+        isAudioOnly: Boolean,
+        thumbnailUrl: String? = null,
+        sourceUrl: String = url
+    ) {
         _scrapingState.value = ScrapingState.Idle
         inputUrl = "" // Clear after trigger
+        val effectiveSourceUrl = sourceUrl.ifBlank { url }
 
         viewModelScope.launch {
             try {
@@ -178,7 +193,8 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                         url = url,
                         isVideo = isVideo,
                         isAudioOnly = isAudioOnly,
-                        thumbnailUrl = thumbnailUrl
+                        thumbnailUrl = thumbnailUrl,
+                        sourceUrl = effectiveSourceUrl
                     )
                 }
 
@@ -190,7 +206,8 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                     isVideo = isVideo,
                     isAudioOnly = isAudioOnly,
                     thumbnailUrl = thumbnailUrl,
-                    outputPath = item.localUri
+                    outputPath = item.localUri,
+                    sourceUrl = effectiveSourceUrl
                 )
             } catch (e: Exception) {
                 Log.e("DownloadViewModel", "Failed to enqueue background download", e)
@@ -216,6 +233,15 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
             downloadRepository.markDownloadStatus(id, "تم إلغاء التنزيل")
         } catch (e: Exception) {
             Log.e("DownloadViewModel", "Failed to cancel download $id", e)
+        }
+    }
+
+    fun renameDownload(id: Long, newTitle: String, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                downloadRepository.renameItem(context, id, newTitle)
+            }
+            onResult(success)
         }
     }
 

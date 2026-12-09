@@ -3,12 +3,15 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,13 +52,28 @@ data class DownloadRequest(
     val url: String,
     val isVideo: Boolean,
     val isAudioOnly: Boolean,
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val sourceUrl: String = url
 )
 
 class ShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
 
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT) ?: ""
         val url = extractUrl(sharedText)
@@ -66,8 +84,21 @@ class ShareActivity : ComponentActivity() {
             return
         }
 
+        com.example.data.AppSettingsStore.init(applicationContext)
+
         setContent {
-            CoveTheme {
+            val appSettings by com.example.data.AppSettingsStore.settings.collectAsState()
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val resolvedDarkTheme = when (appSettings.themeMode) {
+                com.example.data.ThemeMode.SYSTEM -> systemDark
+                com.example.data.ThemeMode.DARK -> true
+                com.example.data.ThemeMode.LIGHT -> false
+            }
+            CoveTheme(
+                darkTheme = resolvedDarkTheme,
+                reducedTransparency = appSettings.reducedGlassTransparency
+            ) {
+                val colors = CoveColors
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     var showBottomSheet by remember { mutableStateOf(true) }
                     var showStartedDialog by remember { mutableStateOf(false) }
@@ -91,17 +122,20 @@ class ShareActivity : ComponentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .background(colors.scrimOverlay)
                                     .clickable(enabled = true, onClick = {}, onClickLabel = null, role = null),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Card(
                                     shape = RoundedCornerShape(32.dp),
-                                    colors = CardDefaults.cardColors(containerColor = CG.Void),
+                                    colors = CardDefaults.cardColors(containerColor = colors.elevated),
                                     modifier = Modifier
                                         .width(280.dp)
                                         .padding(16.dp),
-                                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f))
+                                    border = BorderStroke(
+                                        if (colors.isDark) 0.5.dp else 1.dp,
+                                        colors.borderStandard
+                                    )
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(20.dp),
@@ -111,13 +145,13 @@ class ShareActivity : ComponentActivity() {
                                             modifier = Modifier
                                                 .size(64.dp)
                                                 .clip(CircleShape)
-                                                .background(AccentSkyBlue),
+                                                .background(colors.accentPrimary),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.ArrowDownward,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = colors.onAccentPrimary,
                                                 modifier = Modifier.size(32.dp)
                                             )
                                         }
@@ -127,7 +161,7 @@ class ShareActivity : ComponentActivity() {
                                         Text(
                                             text = "بدأ التنزيل!",
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White,
+                                            color = colors.textPrimary,
                                             textAlign = TextAlign.Center
                                         )
 
@@ -148,14 +182,15 @@ class ShareActivity : ComponentActivity() {
                                                 },
                                                 shape = RoundedCornerShape(20.dp),
                                                 colors = ButtonDefaults.buttonColors(
-                                                    containerColor = AccentSkyBlue,
-                                                    contentColor = Color.White
+                                                    containerColor = colors.accentPrimary,
+                                                    contentColor = colors.onAccentPrimary
                                                 ),
-                                                modifier = Modifier.weight(1f).height(38.dp),
+                                                modifier = Modifier.weight(1f).height(40.dp),
                                                 contentPadding = PaddingValues(0.dp)
                                             ) {
                                                 Text(
                                                     text = "عرض",
+                                                    color = colors.onAccentPrimary,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.sp
                                                 )
@@ -167,14 +202,20 @@ class ShareActivity : ComponentActivity() {
                                                 },
                                                 shape = RoundedCornerShape(20.dp),
                                                 colors = ButtonDefaults.buttonColors(
-                                                    containerColor = Color.White.copy(alpha = 0.08f),
-                                                    contentColor = Color.White
+                                                    containerColor = colors.secondaryButtonBg,
+                                                    contentColor = colors.secondaryButtonContent
                                                 ),
-                                                modifier = Modifier.weight(1f).height(38.dp),
+                                                border = if (colors.isDark) {
+                                                    BorderStroke(0.5.dp, colors.borderSubtle)
+                                                } else {
+                                                    BorderStroke(0.5.dp, colors.borderStandard)
+                                                },
+                                                modifier = Modifier.weight(1f).height(40.dp),
                                                 contentPadding = PaddingValues(0.dp)
                                             ) {
                                                 Text(
                                                     text = "ليس الآن",
+                                                    color = colors.secondaryButtonContent,
                                                     fontWeight = FontWeight.Medium,
                                                     fontSize = 13.sp
                                                 )
@@ -191,11 +232,11 @@ class ShareActivity : ComponentActivity() {
     }
 
     private fun extractUrl(text: String): String? {
-        val urlRegex = "https?://[\\w\\-]+(\\.[\\w\\-]+)+[/#?]?.*"
+        val urlRegex = "https?://[\\w\\-]+(\\.[\\w\\-]+)+[/#?]?\\S*"
         val pattern = Pattern.compile(urlRegex, Pattern.CASE_INSENSITIVE)
         val matcher = pattern.matcher(text)
         if (matcher.find()) {
-            return matcher.group()
+            return matcher.group().trim()
         }
         return null
     }
@@ -203,6 +244,7 @@ class ShareActivity : ComponentActivity() {
     private fun triggerDownload(req: DownloadRequest) {
         // Route shared links through the same background pipeline as in-app downloads,
         // so they keep running after this sheet is dismissed.
+        val effectiveSourceUrl = req.sourceUrl.ifBlank { req.url }
         kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val downloadRepository = com.example.api.NetworkModule.downloadRepository
@@ -215,7 +257,8 @@ class ShareActivity : ComponentActivity() {
                     url = req.url,
                     isVideo = req.isVideo,
                     isAudioOnly = req.isAudioOnly,
-                    thumbnailUrl = req.thumbnailUrl
+                    thumbnailUrl = req.thumbnailUrl,
+                    sourceUrl = effectiveSourceUrl
                 )
 
                 com.example.download.DownloadScheduler.enqueue(
@@ -226,7 +269,8 @@ class ShareActivity : ComponentActivity() {
                     isVideo = req.isVideo,
                     isAudioOnly = req.isAudioOnly,
                     thumbnailUrl = req.thumbnailUrl,
-                    outputPath = item.localUri
+                    outputPath = item.localUri,
+                    sourceUrl = effectiveSourceUrl
                 )
             } catch (e: Exception) {
                 Log.e("ShareActivity", "Download enqueue failed for url: ${req.url}", e)
@@ -248,9 +292,10 @@ fun ShareBottomSheetFlow(
     onDismiss: () -> Unit,
     onStartDownloadList: (List<DownloadRequest>) -> Unit
 ) {
+    val colors = CoveColors
     var state by remember { mutableStateOf<ShareScrapingState>(ShareScrapingState.Loading) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    
+
     val downloadRepository = remember { com.example.api.NetworkModule.downloadRepository }
 
     // Trigger scraping on launch
@@ -266,9 +311,10 @@ fun ShareBottomSheetFlow(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = OledSurface,
+        containerColor = colors.elevated,
+        contentColor = colors.textPrimary,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = SilverZinc.copy(alpha = 0.5f)) }
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.textMuted.copy(alpha = 0.5f)) }
     ) {
         Column(
             modifier = Modifier
@@ -287,7 +333,7 @@ fun ShareBottomSheetFlow(
                     text = "تنزيل الوسائط",
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = colors.textPrimary,
                     textAlign = TextAlign.End
                 )
             }
@@ -304,7 +350,7 @@ fun ShareBottomSheetFlow(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         CircularProgressIndicator(
-                            color = AccentSkyBlue,
+                            color = colors.accentPrimary,
                             strokeWidth = 3.dp,
                             modifier = Modifier.size(48.dp)
                         )
@@ -312,7 +358,7 @@ fun ShareBottomSheetFlow(
                         Text(
                             text = stringResource(R.string.analyzing_link),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = SilverZinc,
+                            color = colors.textSecondary,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -327,14 +373,14 @@ fun ShareBottomSheetFlow(
                         Icon(
                             imageVector = Icons.Rounded.ErrorOutline,
                             contentDescription = null,
-                            tint = ObsidianError,
+                            tint = colors.error,
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = currentState.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ObsidianError,
+                            color = colors.error,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
@@ -345,11 +391,9 @@ fun ShareBottomSheetFlow(
                     val hasCarousel = media.items.size > 1
 
                     if (hasCarousel) {
-                        // Carousel Multi-selection Grid (Screenshot 2 style)
                         var selectedUrls by remember { mutableStateOf(media.items.map { it.url }.toSet()) }
                         val selectAll = selectedUrls.size == media.items.size
 
-                        // Select All row (aligned to right in RTL)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -367,22 +411,22 @@ fun ShareBottomSheetFlow(
                             Text(
                                 text = "تم تحديد الكل",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                color = colors.textPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(if (selectAll) AccentSkyBlue else Color.Transparent)
-                                    .border(2.dp, if (selectAll) AccentSkyBlue else SilverZinc, CircleShape),
+                                    .background(if (selectAll) colors.accentPrimary else Color.Transparent)
+                                    .border(2.dp, if (selectAll) colors.accentPrimary else colors.textSecondary, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (selectAll) {
                                     Icon(
                                         imageVector = Icons.Default.Check,
                                         contentDescription = null,
-                                        tint = Color.Black,
+                                        tint = colors.onAccentPrimary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -391,7 +435,6 @@ fun ShareBottomSheetFlow(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Grid of items
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -411,10 +454,10 @@ fun ShareBottomSheetFlow(
                                                 .weight(1f)
                                                 .aspectRatio(1f)
                                                 .clip(RoundedCornerShape(16.dp))
-                                                .background(Color.White.copy(alpha = 0.05f))
+                                                .background(colors.surfaceSubtle)
                                                 .border(
-                                                    width = 0.5.dp,
-                                                    color = if (isSelected) AccentSkyBlue else Color.White.copy(alpha = 0.15f),
+                                                    width = if (isSelected) 1.5.dp else 0.75.dp,
+                                                    color = if (isSelected) colors.accentPrimary else colors.borderStandard,
                                                     shape = RoundedCornerShape(16.dp)
                                                 )
                                                 .clickable {
@@ -425,7 +468,6 @@ fun ShareBottomSheetFlow(
                                                     }
                                                 }
                                         ) {
-                                            // Thumbnail Image
                                             if (item.thumbnailUrl != null) {
                                                 AsyncImage(
                                                     model = item.thumbnailUrl,
@@ -437,13 +479,13 @@ fun ShareBottomSheetFlow(
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .background(Color.White.copy(alpha = 0.05f)),
+                                                        .background(colors.surfaceSubtle),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Icon(
                                                         imageVector = if (item.isVideo) Icons.Default.PlayCircleFilled else Icons.Default.Image,
                                                         contentDescription = null,
-                                                        tint = SilverZinc,
+                                                        tint = colors.textSecondary,
                                                         modifier = Modifier.size(32.dp)
                                                     )
                                                 }
@@ -455,15 +497,19 @@ fun ShareBottomSheetFlow(
                                                     .padding(8.dp)
                                                     .size(22.dp)
                                                     .clip(CircleShape)
-                                                    .background(if (isSelected) AccentSkyBlue else Color.Black.copy(alpha = 0.4f))
-                                                    .border(1.5.dp, if (isSelected) AccentSkyBlue else Color.White.copy(alpha = 0.6f), CircleShape),
+                                                    .background(if (isSelected) colors.accentPrimary else Color.Black.copy(alpha = 0.45f))
+                                                    .border(
+                                                        1.5.dp,
+                                                        if (isSelected) colors.accentPrimary else Color.White.copy(alpha = 0.75f),
+                                                        CircleShape
+                                                    ),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 if (isSelected) {
                                                     Icon(
                                                         imageVector = Icons.Default.Check,
                                                         contentDescription = null,
-                                                        tint = Color.Black,
+                                                        tint = colors.onAccentPrimary,
                                                         modifier = Modifier.size(14.dp)
                                                     )
                                                 }
@@ -489,7 +535,6 @@ fun ShareBottomSheetFlow(
                                             }
                                         }
                                     }
-                                    // Empty padding if not a complete row of 3
                                     val emptySpaces = 3 - rowItems.size
                                     if (emptySpaces > 0) {
                                         repeat(emptySpaces) {
@@ -502,16 +547,19 @@ fun ShareBottomSheetFlow(
 
                         Spacer(modifier = Modifier.height(24.dp))
 
-                        // Solid Gradient Download Button with brand accent and fully circular edges (Matching internal design)
                         Button(
                             onClick = {
                                 if (selectedUrls.isNotEmpty()) {
+                                    val originalLink = media.sourceUrl.ifBlank { url }
+                                    // Instagram items carry their own number, so names stay distinct.
+                                    val isInstagram = com.example.data.InstagramTitle.isInstagramSource(originalLink)
                                     val requests = media.items.filter { selectedUrls.contains(it.url) }.map { item ->
                                         DownloadRequest(
-                                            title = media.title,
+                                            title = if (isInstagram) item.title else media.title,
                                             url = item.url,
                                             isVideo = item.isVideo,
-                                            isAudioOnly = false
+                                            isAudioOnly = false,
+                                            sourceUrl = originalLink
                                         )
                                     }
                                     onStartDownloadList(requests)
@@ -524,9 +572,9 @@ fun ShareBottomSheetFlow(
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.Transparent,
-                                contentColor = Color.Black,
-                                disabledContainerColor = Color.White.copy(alpha = 0.1f),
-                                disabledContentColor = SilverZinc.copy(alpha = 0.5f)
+                                contentColor = colors.onAccentPrimary,
+                                disabledContainerColor = colors.surfaceSubtle,
+                                disabledContentColor = colors.textMuted
                             ),
                             contentPadding = PaddingValues()
                         ) {
@@ -535,8 +583,8 @@ fun ShareBottomSheetFlow(
                                     .fillMaxSize()
                                     .background(
                                         brush = if (selectedUrls.isNotEmpty()) Brush.verticalGradient(
-                                            colors = listOf(OmniGetDesignTokens.Accent, OmniGetDesignTokens.AccentPressed)
-                                        ) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
+                                            colors = listOf(colors.accentPrimary, colors.accentPrimaryEnd)
+                                        ) else Brush.verticalGradient(listOf(colors.surfaceSubtle, colors.surfaceSubtle)),
                                         shape = CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
@@ -544,31 +592,38 @@ fun ShareBottomSheetFlow(
                                 Text(
                                     text = "تنزيل",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp),
-                                    color = if (selectedUrls.isNotEmpty()) Color.Black else SilverZinc.copy(alpha = 0.5f)
+                                    color = if (selectedUrls.isNotEmpty()) colors.onAccentPrimary else colors.textMuted
                                 )
                             }
                         }
 
                     } else {
-                        // Single Media format selector
                         val isVideo = media.isVideo
-                        var selectedFormat by remember { mutableStateOf(if (isVideo) "mp4" else "image") }
+                        val appSettings by com.example.data.AppSettingsStore.settings.collectAsState()
+                        var selectedFormat by remember(isVideo, appSettings.defaultFormat) {
+                            mutableStateOf(
+                                when {
+                                    !isVideo -> "image"
+                                    appSettings.defaultFormat == com.example.data.DefaultDownloadFormat.AUDIO -> "mp3"
+                                    else -> "mp4"
+                                }
+                            )
+                        }
 
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.Start
                         ) {
                             if (isVideo) {
-                                // Music format section
                                 Text(
                                     text = "مقطع صوتي",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                    color = SilverZinc,
+                                    color = colors.textSecondary,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
 
                                 FormatRow(
-                                    title = "MP3 كلاسيكي",
+                                    title = "صوت M4A",
                                     isSelected = selectedFormat == "mp3",
                                     icon = Icons.Default.MusicNote,
                                     onClick = { selectedFormat = "mp3" }
@@ -576,11 +631,10 @@ fun ShareBottomSheetFlow(
 
                                 Spacer(modifier = Modifier.height(16.dp))
 
-                                // Video format section
                                 Text(
                                     text = "فيديو",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                    color = SilverZinc,
+                                    color = colors.textSecondary,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
 
@@ -591,11 +645,10 @@ fun ShareBottomSheetFlow(
                                     onClick = { selectedFormat = "mp4" }
                                 )
                             } else {
-                                // Image format section
                                 Text(
                                     text = "الصور",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                    color = SilverZinc,
+                                    color = colors.textSecondary,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
 
@@ -609,16 +662,17 @@ fun ShareBottomSheetFlow(
 
                             Spacer(modifier = Modifier.height(28.dp))
 
-                            // Large Solid Pure CTA Download Button with brand accent and fully circular edges (Matching internal design)
                             Button(
                                 onClick = {
                                     val isAudioOnly = selectedFormat == "mp3"
+                                    val originalLink = media.sourceUrl.ifBlank { url }
                                     val req = DownloadRequest(
                                         title = media.title,
                                         url = media.mediaUrl,
                                         isVideo = isVideo && !isAudioOnly,
                                         isAudioOnly = isAudioOnly,
-                                        thumbnailUrl = media.thumbnailUrl
+                                        thumbnailUrl = media.thumbnailUrl,
+                                        sourceUrl = originalLink
                                     )
                                     onStartDownloadList(listOf(req))
                                 },
@@ -628,7 +682,7 @@ fun ShareBottomSheetFlow(
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color.Transparent,
-                                    contentColor = Color.Black
+                                    contentColor = colors.onAccentPrimary
                                 ),
                                 contentPadding = PaddingValues()
                             ) {
@@ -637,7 +691,7 @@ fun ShareBottomSheetFlow(
                                         .fillMaxSize()
                                         .background(
                                             brush = Brush.verticalGradient(
-                                                colors = listOf(OmniGetDesignTokens.Accent, OmniGetDesignTokens.AccentPressed)
+                                                colors = listOf(colors.accentPrimary, colors.accentPrimaryEnd)
                                             ),
                                             shape = CircleShape
                                         ),
@@ -646,7 +700,7 @@ fun ShareBottomSheetFlow(
                                     Text(
                                         text = "تنزيل",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp),
-                                        color = Color.Black
+                                        color = colors.onAccentPrimary
                                     )
                                 }
                             }
@@ -665,15 +719,16 @@ fun FormatRow(
     icon: ImageVector,
     onClick: () -> Unit
 ) {
+    val colors = CoveColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
             .clip(CircleShape)
-            .background(if (isSelected) OmniGetDesignTokens.Surface2 else Color.Transparent)
+            .background(if (isSelected) colors.surfaceSubtle else Color.Transparent)
             .border(
                 width = 1.dp,
-                color = if (isSelected) OmniGetDesignTokens.Accent else Color(0x12FFFFFF),
+                color = if (isSelected) colors.accentPrimary else colors.borderStandard,
                 shape = CircleShape
             )
             .clickable(onClick = onClick)
@@ -686,7 +741,7 @@ fun FormatRow(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
-                .border(1.5.dp, if (isSelected) OmniGetDesignTokens.Accent else OmniGetDesignTokens.TextMuted, CircleShape),
+                .border(1.5.dp, if (isSelected) colors.accentPrimary else colors.textMuted, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (isSelected) {
@@ -694,7 +749,7 @@ fun FormatRow(
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(OmniGetDesignTokens.Accent)
+                        .background(colors.accentPrimary)
                 )
             }
         }
@@ -705,14 +760,14 @@ fun FormatRow(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isSelected) OmniGetDesignTokens.TextPrimary else OmniGetDesignTokens.TextSecondary
+                    color = if (isSelected) colors.textPrimary else colors.textSecondary
                 )
             )
             Spacer(modifier = Modifier.width(12.dp))
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (isSelected) OmniGetDesignTokens.Accent else OmniGetDesignTokens.TextSecondary,
+                tint = if (isSelected) colors.accentPrimary else colors.textSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }

@@ -1,0 +1,692 @@
+package com.example
+
+import android.annotation.SuppressLint
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import com.example.domain.SearchResult
+import com.example.domain.StreamInfo
+import com.example.ui.theme.*
+
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+fun SearchScreen(
+    viewModel: DownloadViewModel,
+    searchViewModel: SearchViewModel,
+    playerViewModel: PlayerViewModel = viewModel(),
+    listState: LazyListState = rememberLazyListState(),
+    overlayHeader: Boolean = false
+) {
+    val searchState by searchViewModel.state.collectAsState()
+    val resolveState by searchViewModel.resolveState.collectAsState()
+    val query by searchViewModel.query.collectAsState()
+    val context = LocalContext.current
+
+    // Playback is started directly by PlayerViewModel so the player opens immediately and
+    // stream resolution happens once there. This effect now only reports genuine resolver errors.
+    LaunchedEffect(resolveState) {
+        val error = resolveState as? StreamResolveState.Error ?: return@LaunchedEffect
+        Toast.makeText(context, "عذراً، فشل استخراج الرابط: ${error.message}", Toast.LENGTH_LONG).show()
+        searchViewModel.resetResolveState()
+    }
+
+    val colors = CoveColors
+    val headerInsetModifier = if (overlayHeader) {
+        Modifier
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(top = 56.dp)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Stream resolving top progress bar
+            if (resolveState is StreamResolveState.Loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(headerInsetModifier),
+                    color = colors.accentPrimary,
+                    trackColor = Color.Transparent
+                )
+            }
+
+            // Screen Content for search results
+            Box(modifier = Modifier.weight(1f)) {
+                when (val state = searchState) {
+                    is SearchUiState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colors.accentPrimary)
+                        }
+                    }
+                    is SearchUiState.Success -> {
+                        if (state.results.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(headerInsetModifier),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "لا توجد نتائج", color = colors.textSecondary)
+                            }
+                        } else {
+                            LazyColumn(
+                                state = listState,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp, start = 16.dp, end = 16.dp)
+                            ) {
+                                if (overlayHeader) {
+                                    item(key = "search_top_header_spacer") {
+                                        Column {
+                                            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                                            Spacer(Modifier.height(48.dp))
+                                        }
+                                    }
+                                }
+                                items(state.results) { result ->
+                                    SearchResultItem(
+                                        result = result,
+                                        onDownloadClick = {
+                                            searchViewModel.prepareDownload(result)
+                                        },
+                                        onPlayClick = {
+                                            val queue = state.results.map { item ->
+                                                PlayableItem(
+                                                    id = item.videoId,
+                                                    title = item.title,
+                                                    artist = item.uploaderName,
+                                                    url = "",
+                                                    thumbnailUrl = item.thumbnailUrl,
+                                                    isLocal = false,
+                                                    durationSeconds = item.durationSeconds,
+                                                    viewCountText = formatViewCount(item.viewCount)
+                                                )
+                                            }
+                                            val index = state.results.indexOfFirst { it.videoId == result.videoId }
+                                            if (index in queue.indices) {
+                                                playerViewModel.playQueueItem(queue[index], queue, index)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is SearchUiState.Blocked -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier)
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .glass(GlassMaterial.STRONG, RoundedCornerShape(24.dp))
+                                    .border(1.dp, colors.accentGlow.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.badgeSoftBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = null,
+                                        tint = colors.accentGlow,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 24.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.4f)
+                                        .height(2.dp)
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(Color.Transparent, colors.accentGlow.copy(alpha = 0.5f), Color.Transparent)
+                                            )
+                                        )
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glass(GlassMaterial.REGULAR, RoundedCornerShape(16.dp))
+                                        .border(0.5.dp, colors.borderStandard, RoundedCornerShape(16.dp))
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "تذكير بحديث المصطفى ﷺ:",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.accentGlow
+                                    )
+
+                                    Text(
+                                        text = state.hadith,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontStyle = FontStyle.Normal,
+                                            lineHeight = 22.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = colors.textPrimary.copy(alpha = 0.92f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lightbulb,
+                                        contentDescription = null,
+                                        tint = colors.accentGlow.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+
+                                    Text(
+                                        text = state.prayer,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            lineHeight = 18.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = colors.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is SearchUiState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = state.message, color = colors.error, textAlign = TextAlign.Center)
+                        }
+                    }
+                    is SearchUiState.Idle -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "ابدأ البحث من الأعلى", color = colors.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Real modal bottom sheet — the same sheet language used across the app.
+        val readyResolveState = resolveState as? StreamResolveState.Ready
+        if (readyResolveState != null && readyResolveState.forDownload) {
+            val streamInfo = readyResolveState.info
+            CoveDownloadOptionsSheet(
+                info = streamInfo,
+                onDismiss = { searchViewModel.resetResolveState() },
+                onDownloadSelected = { isAudio ->
+                    val urlToDownload = if (streamInfo.videoId.startsWith("http")) streamInfo.videoId else "https://www.youtube.com/watch?v=${streamInfo.videoId}"
+                    viewModel.downloadUrl(
+                        title = streamInfo.title,
+                        url = urlToDownload,
+                        isVideo = !isAudio,
+                        isAudioOnly = isAudio,
+                        thumbnailUrl = streamInfo.thumbnailUrl
+                    )
+                    searchViewModel.resetResolveState()
+                    Toast.makeText(context, "بدأ تحميل: ${streamInfo.title}", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun SearchResultItem(
+    result: SearchResult,
+    onDownloadClick: () -> Unit,
+    onPlayClick: () -> Unit
+) {
+    val colors = CoveColors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glass(GlassMaterial.REGULAR, RoundedCornerShape(16.dp))
+            .clickable { onPlayClick() }
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(120.dp, 72.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceSubtle)
+            ) {
+                AsyncImage(
+                    model = result.thumbnailUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+
+                if (result.durationSeconds > 0) {
+                    val hrs = result.durationSeconds / 3600
+                    val mins = (result.durationSeconds % 3600) / 60
+                    val secs = result.durationSeconds % 60
+                    val durationStr = if (hrs > 0) {
+                        String.format("%d:%02d:%02d", hrs, mins, secs)
+                    } else {
+                        String.format("%d:%02d", mins, secs)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = durationStr,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 4.dp)
+            ) {
+                Text(
+                    text = result.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 20.sp
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = result.uploaderName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                val viewsFormatted = formatViewCount(result.viewCount)
+                Text(
+                    text = "مشاهدة $viewsFormatted",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            IconButton(
+                onClick = { onDownloadClick() },
+                modifier = Modifier
+                    .align(Alignment.Bottom)
+                    .size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "تحميل",
+                    tint = colors.accentPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SearchWebView(url: String, viewModel: DownloadViewModel) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { context ->
+                WebView(context).apply {
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36"
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                            return false
+                        }
+                    }
+                    loadUrl(url)
+                }
+            },
+            update = { webView ->
+                if (webView.url != url) {
+                    webView.loadUrl(url)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+fun DownloadOptionsSheetContent(
+    info: StreamInfo,
+    onDismiss: () -> Unit,
+    onDownloadSelected: (isAudio: Boolean) -> Unit
+) {
+    val colors = CoveColors
+    var selectedFormat by remember { mutableStateOf("mp4") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+        ) {
+            Text(
+                text = "تنزيل الوسائط",
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+                textAlign = TextAlign.End
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp, 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surfaceSubtle)
+            ) {
+                AsyncImage(
+                    model = info.thumbnailUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = info.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = info.uploader,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+        HorizontalDivider(color = colors.divider)
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = "مقطع صوتي",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+            color = colors.textSecondary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            textAlign = TextAlign.Right
+        )
+
+        SearchFormatRow(
+            title = "صوت M4A",
+            isSelected = selectedFormat == "mp3",
+            icon = Icons.Rounded.MusicNote,
+            onClick = { selectedFormat = "mp3" }
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = "فيديو",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+            color = colors.textSecondary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            textAlign = TextAlign.Right
+        )
+
+        SearchFormatRow(
+            title = "MP4 بجودة عالية",
+            isSelected = selectedFormat == "mp4",
+            icon = Icons.Rounded.PlayCircle,
+            onClick = { selectedFormat = "mp4" }
+        )
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Button(
+            onClick = {
+                val isAudioOnly = selectedFormat == "mp3"
+                onDownloadSelected(isAudioOnly)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accentPrimary,
+                contentColor = colors.onAccentPrimary
+            ),
+            contentPadding = PaddingValues()
+        ) {
+            Text(
+                text = "تنزيل",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                ),
+                color = colors.onAccentPrimary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CoveDownloadOptionsSheet(
+    info: StreamInfo,
+    onDismiss: () -> Unit,
+    onDownloadSelected: (isAudio: Boolean) -> Unit
+) {
+    val colors = CoveColors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.elevated,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = colors.textMuted.copy(alpha = 0.5f))
+        }
+    ) {
+        DownloadOptionsSheetContent(
+            info = info,
+            onDismiss = onDismiss,
+            onDownloadSelected = onDownloadSelected
+        )
+    }
+}
+
+private fun formatViewCount(count: Long): String = when {
+    count > 1_000_000 -> "${count / 1_000_000}M"
+    count > 1_000 -> "${count / 1_000}K"
+    else -> "$count"
+}
+
+@Composable
+fun SearchFormatRow(
+    title: String,
+    isSelected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    val colors = CoveColors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(CircleShape)
+            .background(if (isSelected) colors.surfaceSubtle else Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = if (isSelected) colors.accentPrimary else colors.borderStandard,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(1.5.dp, if (isSelected) colors.accentPrimary else colors.textMuted, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(colors.accentPrimary)
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isSelected) colors.textPrimary else colors.textSecondary
+                )
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isSelected) colors.accentPrimary else colors.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+

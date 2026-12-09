@@ -46,6 +46,7 @@ class DownloadWorker(
         val isAudioOnly = inputData.getBoolean(KEY_IS_AUDIO_ONLY, false)
         val thumbnailUrl = inputData.getString(KEY_THUMBNAIL_URL)
         val outputPath = inputData.getString(KEY_OUTPUT_PATH)
+        val sourceUrl = inputData.getString(KEY_SOURCE_URL)?.takeIf { it.isNotBlank() } ?: url
 
         val repository = NetworkModule.downloadRepository
         DownloadNotifications.ensureChannels(applicationContext)
@@ -85,7 +86,8 @@ class DownloadWorker(
             isVideo = isVideo,
             isAudioOnly = isAudioOnly,
             thumbnailUrl = thumbnailUrl,
-            preferredPath = outputPath
+            preferredPath = outputPath,
+            sourceUrl = sourceUrl
         )
         repository.markDownloadStatus(downloadId, startingStatus)
 
@@ -105,7 +107,8 @@ class DownloadWorker(
                 isAudioOnly = isAudioOnly,
                 thumbnailUrl = thumbnailUrl,
                 taskId = downloadId,
-                outputPathOverride = outputPath
+                outputPathOverride = outputPath,
+                sourceUrl = sourceUrl
             ) { telemetry ->
                 thumbnailPath = currentThumbnailPath(pending)
 
@@ -296,6 +299,7 @@ class DownloadWorker(
         const val KEY_DOWNLOAD_ID = "download_id"
         const val KEY_TITLE = "title"
         const val KEY_URL = "url"
+        const val KEY_SOURCE_URL = "source_url"
         const val KEY_IS_VIDEO = "is_video"
         const val KEY_IS_AUDIO_ONLY = "is_audio_only"
         const val KEY_THUMBNAIL_URL = "thumbnail_url"

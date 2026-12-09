@@ -12,14 +12,13 @@ import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -34,6 +33,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,11 +51,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -65,15 +69,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.view.ViewCompat
 import coil.compose.AsyncImage
 import com.example.ui.theme.*
 import com.example.domain.*
+import com.liquidglass.ui.ExpandingLabelPillNavBar
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,15 +104,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        hideSystemStatusBar()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
 
         // Publish dynamic shortcuts for Direct Share Target integration
         publishShareShortcuts()
+        com.example.data.AppSettingsStore.init(applicationContext)
 
-        setContent {
-            downloadViewModel = viewModel()
-            searchViewModel = viewModel()
+        val rootComposeView = ComposeView(this).apply {
+            consumeWindowInsets = false
+            setContent {
+                downloadViewModel = viewModel()
+                searchViewModel = viewModel()
+                val appSettings by com.example.data.AppSettingsStore.settings.collectAsState()
+                val systemDark = isSystemInDarkTheme()
+                val resolvedDarkTheme = when (appSettings.themeMode) {
+                    com.example.data.ThemeMode.SYSTEM -> systemDark
+                    com.example.data.ThemeMode.DARK -> true
+                    com.example.data.ThemeMode.LIGHT -> false
+                }
             
             var showSplash by remember { mutableStateOf(true) }
             
@@ -129,7 +158,10 @@ class MainActivity : ComponentActivity() {
                 handleSharedIntent(intent)
             }
 
-            CoveTheme {
+            CoveTheme(
+                darkTheme = resolvedDarkTheme,
+                reducedTransparency = appSettings.reducedGlassTransparency
+            ) {
                 // Enforce RTL layout direction for professional Arabic experience
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     AnimatedContent(
@@ -145,8 +177,9 @@ class MainActivity : ComponentActivity() {
                         } else {
                             Scaffold(
                                 modifier = Modifier.fillMaxSize(),
-                                containerColor = MaterialTheme.colorScheme.background
-                            ) { innerPadding ->
+                                containerColor = MaterialTheme.colorScheme.background,
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+                            ) { _ ->
                                 MainScreen(
                                     viewModel = downloadViewModel,
                                     searchViewModel = searchViewModel,
@@ -157,27 +190,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        hideSystemStatusBar()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            hideSystemStatusBar()
-        }
-    }
-
-    private fun hideSystemStatusBar() {
-        try {
-            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            insetsController.hide(WindowInsetsCompat.Type.statusBars())
-        } catch (_: Throwable) {}
+        setContentView(rootComposeView)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -239,13 +254,26 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class ScreenTab {
-    DOWNLOAD, HISTORY
+    DOWNLOAD, HISTORY, SETTINGS
 }
 
 
 private fun tabOrder(tab: ScreenTab): Int = when (tab) {
     ScreenTab.DOWNLOAD -> 0
     ScreenTab.HISTORY -> 1
+    ScreenTab.SETTINGS -> 2
+}
+
+private fun tabToNavIndex(tab: ScreenTab): Int = when (tab) {
+    ScreenTab.SETTINGS -> 0
+    ScreenTab.HISTORY -> 1
+    ScreenTab.DOWNLOAD -> 2
+}
+
+private fun navIndexToTab(index: Int): ScreenTab = when (index) {
+    0 -> ScreenTab.SETTINGS
+    1 -> ScreenTab.HISTORY
+    else -> ScreenTab.DOWNLOAD
 }
 
 @Composable
@@ -279,7 +307,7 @@ fun PopularSiteItem(
         Text(
             text = name,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = Color.White
+            color = CoveColors.textPrimary
         )
     }
 }
@@ -366,49 +394,106 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
         }
     }
 
+    BackHandler(enabled = currentTab != ScreenTab.DOWNLOAD && !showFullPlayer && !isLocalGalleryVisible) {
+        currentTab = ScreenTab.DOWNLOAD
+    }
+
+    val colors = CoveColors
     val glassSampler = rememberCobaltGlassSampler()
+    val parentComposition = rememberCompositionContext()
+    val backdropViewState = remember { mutableStateOf<android.view.View?>(null) }
 
     CompositionLocalProvider(LocalGlassSampler provides glassSampler) {
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(com.example.ui.theme.CG.Void)
+                .background(colors.void)
         ) {
-            com.example.ui.theme.CobaltAtmosphericBackground()
+            // Sibling ComposeView backdrop so ExpandingLabelPillNavBar refracts live screen content
+            AndroidView(
+                factory = { ctx ->
+                    ComposeView(ctx).apply {
+                        consumeWindowInsets = false
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                        setParentCompositionContext(parentComposition)
+                        addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+                            override fun onViewAttachedToWindow(v: android.view.View) {
+                                ViewCompat.requestApplyInsets(v)
+                            }
+                            override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+                        })
+                        setContent {
+                            val colors = CoveColors
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.void)
+                            ) {
+                                com.example.ui.theme.CobaltAtmosphericBackground()
 
-        AnimatedContent(
-            targetState = currentTab,
-            transitionSpec = {
-                val targetIndex = tabOrder(targetState)
-                val currentIndex = tabOrder(initialState)
-                if (targetIndex < currentIndex) {
-                    (slideInHorizontally { width -> -width } + fadeIn()) togetherWith
-                            (slideOutHorizontally { width -> width } + fadeOut())
-                } else {
-                    (slideInHorizontally { width -> width } + fadeIn()) togetherWith
-                            (slideOutHorizontally { width -> -width } + fadeOut())
-                }
-            },
-            label = "ScreenSwitch",
-            modifier = Modifier.fillMaxSize()
-        ) { tab ->
+                                AnimatedContent(
+                                    targetState = currentTab,
+                                    transitionSpec = {
+                                        val targetIndex = tabOrder(targetState)
+                                        val currentIndex = tabOrder(initialState)
+                                        if (targetIndex < currentIndex) {
+                                            (slideInHorizontally { width -> -width } + fadeIn()) togetherWith
+                                                    (slideOutHorizontally { width -> width } + fadeOut())
+                                        } else {
+                                            (slideInHorizontally { width -> width } + fadeIn()) togetherWith
+                                                    (slideOutHorizontally { width -> -width } + fadeOut())
+                                        }
+                                    },
+                                    label = "ScreenSwitch",
+                                    modifier = Modifier.fillMaxSize()
+                                ) { tab ->
                 when (tab) {
                     ScreenTab.DOWNLOAD -> {
                         val isSearching by searchViewModel.isSearching.collectAsState()
                         if (isSearching) {
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            val searchListState = rememberLazyListState()
+                            val searchBackdrop = rememberProgressiveBlurBackdrop()
+                            val searchState by searchViewModel.state.collectAsState()
+                            val searchInvalidationKey: () -> Any = {
+                                (searchListState.firstVisibleItemIndex.toLong() shl 32) or
+                                    (searchListState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL) xor
+                                    searchState.hashCode().toLong()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                            ) {
                                 val focusManager = LocalFocusManager.current
                                 val keyboardController = LocalSoftwareKeyboardController.current
                                 val suggestionsActive by searchViewModel.searchSuggestionsActive.collectAsState()
                                 val suggestionList by searchViewModel.suggestions.collectAsState()
                                 val suggestionsLoading by searchViewModel.suggestionsLoading.collectAsState()
+
+                                CoveProgressiveTopBlur(
+                                    backdropLayer = searchBackdrop,
+                                    invalidationKey = searchInvalidationKey,
+                                    extraTopOffset = 10.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .zIndex(1f)
+                                )
+
                                 // 1. Search capsule and dropdown share one width and one Cove surface.
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .zIndex(1f) // Ensure header is on top
-                                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp)
-                                        .padding(horizontal = 16.dp),
+                                        .zIndex(2f) // Ensure header sits above status bar scrim & scrolling results
+                                        .windowInsetsPadding(
+                                            WindowInsets.safeDrawing.only(
+                                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                            )
+                                        )
+                                        .padding(top = 10.dp, start = 16.dp, end = 16.dp),
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -416,15 +501,21 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                     Box(
                                         modifier = Modifier
                                             .size(42.dp)
+                                            .specularRim(
+                                                target = CoveRimTarget.SEARCH_EXIT_CIRCLE,
+                                                capsule = true,
+                                                radius = 21.dp
+                                            )
                                             .liquidGlass(
-                                                fillColor = CG.SearchBar,
-                                                washAlpha = 0.68f,
+                                                fillColor = colors.searchBar,
+                                                washAlpha = colors.glassCapsuleAlpha,
                                                 capsule = true,
                                                 radius = 21.dp,
-                                                borderColor = CG.Border10,
-                                                borderWidth = 0.8.dp,
-                                                rimLightAlpha = 0.50f,
-                                                pressFeedback = true
+                                                borderColor = colors.borderStandard,
+                                                borderWidth = if (colors.isDark) 0.dp else 0.8.dp,
+                                                rimLightAlpha = 0f,
+                                                pressFeedback = true,
+                                                disableNativeRim = true
                                             )
                                             .clickable { searchViewModel.setSearching(false) },
                                         contentAlignment = Alignment.Center
@@ -432,7 +523,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = "إغلاق البحث",
-                                            tint = Color.White,
+                                            tint = colors.textPrimary,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -444,15 +535,21 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(42.dp)
+                                                .specularRim(
+                                                    target = CoveRimTarget.SEARCH_MODE_CAPSULE,
+                                                    capsule = true,
+                                                    radius = 21.dp
+                                                )
                                                 .liquidGlass(
-                                                    fillColor = CG.Void,
+                                                    fillColor = colors.searchBarFocused,
                                                     washAlpha = 1f,
                                                     radius = 21.dp,
                                                     capsule = true,
-                                                    borderColor = CG.Border10,
-                                                    borderWidth = 0.8.dp,
-                                                    rimLightAlpha = 0.50f,
-                                                    pressFeedback = false
+                                                    borderColor = colors.borderStandard,
+                                                    borderWidth = if (colors.isDark) 0.dp else 0.8.dp,
+                                                    rimLightAlpha = 0f,
+                                                    pressFeedback = false,
+                                                    disableNativeRim = true
                                                 )
                                                 .clip(CircleShape)
                                                 .padding(horizontal = 16.dp),
@@ -461,7 +558,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                             Icon(
                                                 imageVector = Icons.Rounded.Search,
                                                 contentDescription = null,
-                                                tint = CG.CobaltGlow,
+                                                tint = colors.accentGlow,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
@@ -483,11 +580,11 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                                     .weight(1f)
                                                     .focusRequester(focusRequester),
                                                 textStyle = TextStyle(
-                                                    color = CG.TextPrimary,
+                                                    color = colors.textPrimary,
                                                     fontSize = 14.sp,
                                                     fontFamily = CoveArabic
                                                 ),
-                                                cursorBrush = SolidColor(CG.CobaltGlow),
+                                                cursorBrush = SolidColor(colors.accentGlow),
                                                 singleLine = true,
                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                                 keyboardActions = KeyboardActions(onSearch = {
@@ -501,7 +598,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                                     if (searchQuery.isEmpty()) {
                                                         Text(
                                                             text = "بحث أو أدخل عنوان...",
-                                                            color = CG.TextMuted,
+                                                            color = colors.textMuted,
                                                             fontSize = 14.sp,
                                                             fontFamily = CoveArabic
                                                         )
@@ -514,14 +611,14 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                                     onClick = { searchViewModel.onQueryChange("", fetchAutocomplete = false) },
                                                     modifier = Modifier.size(24.dp)
                                                 ) {
-                                                    Icon(Icons.Rounded.Close, "Clear", tint = CG.TextPrimary, modifier = Modifier.size(16.dp))
+                                                    Icon(Icons.Rounded.Close, "Clear", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                                                 }
                                             }
                                         }
                                         if (suggestionsActive) {
                                             HorizontalDivider(
                                                 modifier = Modifier.padding(horizontal = 14.dp),
-                                                color = CG.Border10,
+                                                color = colors.borderStandard,
                                                 thickness = 0.5.dp
                                             )
                                             SearchSuggestionsPanel(
@@ -538,20 +635,24 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                     }
                                 }
 
-                                // 2. Main Search Body Content
-                                Column(
+                                // 2. Main Search Body Content (scrolls behind floating glass search header & progressive blur)
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 52.dp)
+                                        .zIndex(0f)
+                                        .progressiveBlurBackdrop(searchBackdrop, searchInvalidationKey)
                                 ) {
-                                    val searchState by searchViewModel.state.collectAsState()
-
                                     if (suggestionsActive) {
                                         // Suggestions are displayed inside the matching-width header surface above.
                                     } else if (searchState is SearchUiState.Idle && searchQuery.isEmpty()) {
                                         // Keep the current empty state while the search field is untouched.
                                     } else {
-                                        SearchScreen(viewModel = viewModel, searchViewModel = searchViewModel)
+                                        SearchScreen(
+                                            viewModel = viewModel,
+                                            searchViewModel = searchViewModel,
+                                            listState = searchListState,
+                                            overlayHeader = true
+                                        )
                                     }
                                 }
                             }
@@ -570,48 +671,13 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                         }
             }
             ScreenTab.HISTORY -> {
-                        val storageDetails = remember {
-                            try {
-                                val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
-                                val bytesAvailable = stat.blockSizeLong * stat.availableBlocksLong
-                                val totalBytes = stat.blockSizeLong * stat.blockCountLong
-                                val gbAvailable = bytesAvailable / (1024.0 * 1024.0 * 1024.0)
-                                val gbTotal = totalBytes / (1024.0 * 1024.0 * 1024.0)
-                                val usedPercent = ((totalBytes - bytesAvailable).toFloat() / totalBytes.toFloat()) * 100
-                                Triple(gbAvailable, gbTotal, usedPercent)
-                            } catch (e: Exception) {
-                                Triple(0.0, 0.0, 0f)
-                            }
-                        }
-
-                        val filteredDownloads = remember(downloads, selectedFileTab, fileSearchQuery) {
-                            downloads.filter { item ->
-                                val kind = downloadedMediaKind(item)
-                                val matchesCategory = when (selectedFileTab) {
-                                    "فيديو" -> kind == DownloadedMediaKind.VIDEO
-                                    "صوت" -> kind == DownloadedMediaKind.AUDIO
-                                    "صور" -> kind == DownloadedMediaKind.IMAGE
-                                    else -> true
-                                }
-                                val matchesSearch = item.title.contains(fileSearchQuery, ignoreCase = true)
-                                matchesCategory && matchesSearch
-                            }
-                        }
-
-                        val downloadingList = filteredDownloads.filter { item ->
-                            val isCompleted = item.progress == 1f || item.statusText.contains("بنجاح")
-                            !isCompleted
-                        }
-
-                        val completedList = filteredDownloads.filter { item ->
-                            item.progress == 1f || item.statusText.contains("بنجاح")
-                        }
-
                         val openDownloadedGallery: (DownloadItem) -> Unit = { tappedItem ->
-                            val galleryItems = completedList
+                            val galleryItems = downloads
                                 .filter { candidate ->
+                                    val isCompleted = candidate.progress == 1f || candidate.statusText.contains("بنجاح")
                                     val path = candidate.localUri
-                                    path != null &&
+                                    isCompleted &&
+                                        path != null &&
                                         downloadedMediaKind(candidate) != DownloadedMediaKind.UNKNOWN &&
                                         runCatching { File(path).isFile }.getOrDefault(false)
                                 }
@@ -623,278 +689,69 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                             }
                         }
 
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Transparent),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                bottom = 140.dp,
-                                top = 16.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = stringResource(R.string.title_history),
-                                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = "إدارة وسائطك والتحكم بها من مكان واحد",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = OmniGetDesignTokens.TextSecondary
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(AccentSkyBlue.copy(alpha = 0.12f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FolderOpen,
-                                            contentDescription = null,
-                                            tint = AccentSkyBlue,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            item {
-                                if (storageDetails.first > 0.0) {
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 8.dp),
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = CardDefaults.cardColors(containerColor = OmniGetDesignTokens.Surface2),
-                                        border = BorderStroke(0.5.dp, Color(0x14FFFFFF))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Storage,
-                                                contentDescription = null,
-                                                tint = AccentSkyBlue,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = "مساحة الهاتف الداخلية",
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                        color = Color.White
-                                                    )
-                                                    Text(
-                                                        text = String.format("متوفر %.1f جيجا من %.1f جيجا", storageDetails.first, storageDetails.second),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = OmniGetDesignTokens.TextSecondary
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                LinearProgressIndicator(
-                                                    progress = { storageDetails.third / 100f },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(5.dp)
-                                                        .clip(CircleShape),
-                                                    color = AccentSkyBlue,
-                                                    trackColor = Color(0x12FFFFFF)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!hasPermissionState) {
-                                item {
-                                    Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                                        CobaltPermissionCard(onRequest = requestStoragePermission)
-                                    }
-                                }
-                            }
-
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .background(OmniGetDesignTokens.Surface2, RoundedCornerShape(24.dp))
-                                        .border(0.5.dp, Color(0x14FFFFFF), RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = OmniGetDesignTokens.TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    BasicTextField(
-                                        value = fileSearchQuery,
-                                        onValueChange = { fileSearchQuery = it },
-                                        modifier = Modifier.weight(1f),
-                                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(AccentSkyBlue),
-                                        singleLine = true,
-                                        decorationBox = { innerTextField ->
-                                            if (fileSearchQuery.isEmpty()) {
-                                                Text(
-                                                    text = "البحث في ملفاتك المحملة...",
-                                                    color = OmniGetDesignTokens.TextMuted,
-                                                    fontSize = 14.sp
-                                                )
-                                            }
-                                            innerTextField()
-                                        }
-                                    )
-                                    if (fileSearchQuery.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { fileSearchQuery = "" },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Clear",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            item {
-                                val fileCategories = listOf(
-                                    "الكل" to Icons.Rounded.Category,
-                                    "فيديو" to Icons.Rounded.PlayCircle,
-                                    "صوت" to Icons.Rounded.MusicNote,
-                                    "صور" to Icons.Rounded.Image
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    fileCategories.forEach { (catName, icon) ->
-                                        val isSelected = selectedFileTab == catName
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(20.dp))
-                                                .background(if (isSelected) AccentSkyBlue else OmniGetDesignTokens.Surface2)
-                                                .border(0.5.dp, if (isSelected) AccentSkyBlue else Color(0x14FFFFFF), RoundedCornerShape(20.dp))
-                                                .clickable { selectedFileTab = catName }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = icon,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) OmniGetDesignTokens.Surface0 else Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = catName,
-                                                    color = if (isSelected) OmniGetDesignTokens.Surface0 else Color.White,
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (filteredDownloads.isEmpty()) {
-                                item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 40.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        EmptyHistoryCard()
-                                    }
-                                }
-                            } else {
-                                if (downloadingList.isNotEmpty()) {
-                                    item {
-                                        Text(
-                                            text = "جاري تنزيلها الآن (${downloadingList.size})",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = AccentSkyBlue,
-                                            modifier = Modifier.padding(top = 8.dp)
-                                        )
-                                    }
-                                    items(downloadingList, key = { "downloading_${it.id}" }) { item ->
-                                        DownloadHistoryItemCard(
-                                            item = item,
-                                            context = context,
-                                            downloadViewModel = viewModel,
-                                            onOpenGallery = openDownloadedGallery
-                                        )
-                                    }
-                                }
-
-                                if (completedList.isNotEmpty()) {
-                                    item {
-                                        Text(
-                                            text = "الملفات المكتملة (${completedList.size})",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White,
-                                            modifier = Modifier.padding(top = 8.dp)
-                                        )
-                                    }
-                                    items(completedList, key = { "completed_${it.id}" }) { item ->
-                                        DownloadHistoryItemCard(
-                                            item = item,
-                                            context = context,
-                                            downloadViewModel = viewModel,
-                                            onOpenGallery = openDownloadedGallery
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        MyFilesScreen(
+                            downloads = downloads,
+                            hasPermissionState = hasPermissionState,
+                            onRequestPermission = requestStoragePermission,
+                            fileSearchQuery = fileSearchQuery,
+                            onFileSearchQueryChange = { fileSearchQuery = it },
+                            selectedFileTab = selectedFileTab,
+                            onSelectedFileTabChange = { selectedFileTab = it },
+                            viewModel = viewModel,
+                            context = context,
+                            onOpenGallery = openDownloadedGallery
+                        )
+                    }
+                    ScreenTab.SETTINGS -> {
+                        SettingsScreen(
+                            searchViewModel = searchViewModel,
+                            hasPermissionState = hasPermissionState,
+                            onRequestPermission = requestStoragePermission
+                        )
                     }
                 }
             }
+                        }
+                    }
+                    backdropViewState.value = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
 
-        // Beautiful glassmorphic bottom navigation docked floating at the bottom (hidden when download window is active)
+        // Liquid-glass ExpandingLabelPillNavBar docked floating at the bottom (hidden when download window is active)
         if (!isReadyForDownload) {
+            val navTabs = remember {
+                listOf(
+                    ExpandingLabelPillNavBar.TabItem(
+                        id = "settings",
+                        label = "الإعدادات",
+                        icon = ExpandingLabelPillNavBar.IconType.SETTINGS
+                    ),
+                    ExpandingLabelPillNavBar.TabItem(
+                        id = "downloads",
+                        label = "التنزيلات",
+                        icon = ExpandingLabelPillNavBar.IconType.LIBRARY
+                    ),
+                    ExpandingLabelPillNavBar.TabItem(
+                        id = "search",
+                        label = "بحث",
+                        icon = ExpandingLabelPillNavBar.IconType.SEARCH
+                    )
+                )
+            }
+            val latestOnTabSelected by rememberUpdatedState<(ScreenTab) -> Unit> { currentTab = it }
+            var lastSyncedTab by remember { mutableStateOf(currentTab) }
+            var lastDarkState by remember { mutableStateOf<Boolean?>(null) }
+            var lastBackdropView by remember { mutableStateOf<android.view.View?>(null) }
+            var lastBackdropDark by remember { mutableStateOf<Boolean?>(null) }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 MiniPlayer(
@@ -907,12 +764,67 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                         }
                     }
                 )
-                
-                Spacer(modifier = Modifier.height(8.dp))
 
-                CoveDock(
-                    currentTab = currentTab,
-                    onTabSelected = { currentTab = it }
+                AndroidView(
+                    factory = { ctx ->
+                        val initialIsDark = colors.isDark
+                        val initialTheme = if (initialIsDark) {
+                            ExpandingLabelPillNavBar.GlassTheme.dark()
+                        } else {
+                            ExpandingLabelPillNavBar.GlassTheme.light()
+                        }
+                        ExpandingLabelPillNavBar(ctx).apply {
+                            layoutParams = android.view.ViewGroup.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                            configure(
+                                tabs = navTabs,
+                                mode = ExpandingLabelPillNavBar.BarMode.EXPANDING_LABEL,
+                                theme = initialTheme,
+                                initialIndex = tabToNavIndex(currentTab)
+                            )
+                            onTabSelectedListener = { index, _ ->
+                                val nextTab = navIndexToTab(index)
+                                lastSyncedTab = nextTab
+                                latestOnTabSelected(nextTab)
+                            }
+                            lastDarkState = initialIsDark
+                            lastSyncedTab = currentTab
+                        }
+                    },
+                    update = { bar ->
+                        val isDarkNow = colors.isDark
+                        if (lastDarkState != isDarkNow) {
+                            lastDarkState = isDarkNow
+                            bar.setTheme(
+                                if (isDarkNow) ExpandingLabelPillNavBar.GlassTheme.dark()
+                                else ExpandingLabelPillNavBar.GlassTheme.light()
+                            )
+                        }
+                        val source = backdropViewState.value
+                        if (source != null && (lastBackdropView !== source || lastBackdropDark != isDarkNow)) {
+                            lastBackdropView = source
+                            lastBackdropDark = isDarkNow
+                            bar.setBackdropSource(
+                                sourceView = source,
+                                captureScale = 0.5f,
+                                frostBlurRadius = 2.4f,
+                                glassOpacity = 0.18f,
+                                fallbackBgColor = colors.void.toArgb()
+                            )
+                        }
+                        if (lastSyncedTab != currentTab) {
+                            lastSyncedTab = currentTab
+                            bar.selectTab(
+                                index = tabToNavIndex(currentTab),
+                                animate = true
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .testTag("expanding_nav_bar")
                 )
             }
         }
@@ -946,34 +858,33 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f))
+                    .background(colors.scrimOverlay)
                     .clickable(enabled = true, onClick = {}, onClickLabel = null, role = null),
                 contentAlignment = Alignment.Center
             ) {
                 Card(
                     shape = RoundedCornerShape(32.dp),
-                    colors = CardDefaults.cardColors(containerColor = CG.Elevated),
+                    colors = CardDefaults.cardColors(containerColor = colors.elevated),
                     modifier = Modifier
                         .width(280.dp)
                         .padding(16.dp),
-                    border = BorderStroke(1.dp, Color(0x12FFFFFF))
+                    border = BorderStroke(1.dp, colors.borderStandard)
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Big fully rounded circle with white downward arrow in brand Sky Blue
                         Box(
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(CircleShape)
-                                .background(AccentSkyBlue),
+                                .background(colors.accentPrimary),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ArrowDownward,
                                 contentDescription = null,
-                                tint = OmniGetDesignTokens.Surface0, // on-primary
+                                tint = colors.onAccentPrimary,
                                 modifier = Modifier.size(32.dp)
                             )
                         }
@@ -983,7 +894,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                         Text(
                             text = "بدأ التنزيل!",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
+                            color = colors.textPrimary,
                             textAlign = TextAlign.Center
                         )
 
@@ -993,7 +904,6 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // "عرض" (Show) - brand blue container, white text, fully rounded
                             Button(
                                 onClick = {
                                     showDownloadStartedDialog = false
@@ -1001,38 +911,40 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = AccentSkyBlue,
-                                    contentColor = OmniGetDesignTokens.Surface0 // on-primary
+                                    containerColor = colors.accentPrimary,
+                                    contentColor = colors.onAccentPrimary
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp),
+                                    .height(40.dp),
                                 contentPadding = PaddingValues(0.dp)
                             ) {
                                 Text(
                                     text = "عرض",
+                                    color = colors.onAccentPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
                             }
 
-                            // "ليس الآن" (Not now) - dark semi-trans background, white text, fully rounded
                             Button(
                                 onClick = {
                                     showDownloadStartedDialog = false
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = CG.Card,
-                                    contentColor = Color.White
+                                    containerColor = colors.secondaryButtonBg,
+                                    contentColor = colors.secondaryButtonContent
                                 ),
+                                border = BorderStroke(0.5.dp, colors.borderStandard),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp),
+                                    .height(40.dp),
                                 contentPadding = PaddingValues(0.dp)
                             ) {
                                 Text(
                                     text = "ليس الآن",
+                                    color = colors.secondaryButtonContent,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp
                                 )
@@ -1044,475 +956,5 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
         }
     }
 }
-}
-
-
-
-@Composable
-fun EmptyHistoryCard() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.FolderZip,
-            contentDescription = null,
-            tint = SilverZinc.copy(alpha = 0.5f),
-            modifier = Modifier.size(64.dp)
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = stringResource(R.string.empty_history),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = Color.White
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = stringResource(R.string.empty_history_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = SilverZinc,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 24.dp)
-        )
-    }
-}
-
-@Composable
-fun DownloadHistoryItemCard(
-    item: DownloadItem,
-    context: Context,
-    downloadViewModel: DownloadViewModel = viewModel(),
-    onOpenGallery: (DownloadItem) -> Unit
-) {
-    val isCompleted = item.progress == 1f || item.statusText.contains("بنجاح")
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    val mediaThumb = rememberMediaThumbnail(item.localUri)
-
-    // Read real file size
-    val fileSizeText = remember(item.localUri, isCompleted) {
-        if (item.localUri != null) {
-            val file = File(item.localUri)
-            if (file.exists()) {
-                val bytes = file.length()
-                if (bytes > 0) {
-                    val mb = bytes / (1024.0 * 1024.0)
-                    if (mb >= 1.0) {
-                        String.format("%.1f MB", mb)
-                    } else {
-                        val kb = bytes / 1024.0
-                        String.format("%.1f KB", kb)
-                    }
-                } else "غير معروف"
-            } else {
-                if (isCompleted) "محذوف" else "جاري التحضير"
-            }
-        } else {
-            "قيد التحميل"
-        }
-    }
-
-    // Label and category come from the local file type, not the card's click path.
-    val mediaKind = remember(item.localUri, item.isVideo) { downloadedMediaKind(item) }
-    val formatText = remember(item.localUri, item.isVideo) { downloadedMediaFormat(item) }
-    val badgeColor = when (mediaKind) {
-        DownloadedMediaKind.IMAGE -> OmniGetDesignTokens.TextSecondary
-        DownloadedMediaKind.VIDEO, DownloadedMediaKind.AUDIO -> OmniGetDesignTokens.Accent
-        DownloadedMediaKind.UNKNOWN -> OmniGetDesignTokens.TextMuted
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glass(GlassMaterial.REGULAR, RoundedCornerShape(16.dp))
-            .clickable {
-                val path = item.localUri
-                if (isCompleted && path != null && File(path).isFile && mediaKind != DownloadedMediaKind.UNKNOWN) {
-                    onOpenGallery(item)
-                }
-            }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 1. Sleek Compact Thumbnail with Type Indicator
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(badgeColor.copy(alpha = 0.12f))
-                        .border(0.5.dp, Color(0x14FFFFFF), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val thumbModel = mediaThumb ?: item.thumbnailUrl
-                    if (thumbModel != null) {
-                        AsyncImage(
-                            model = thumbModel,
-                            contentDescription = item.title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            error = painterResource(id = android.R.drawable.ic_media_play)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = when (mediaKind) {
-                                DownloadedMediaKind.VIDEO -> Icons.Rounded.PlayCircleOutline
-                                DownloadedMediaKind.IMAGE -> Icons.Rounded.Image
-                                DownloadedMediaKind.AUDIO -> Icons.Rounded.MusicNote
-                                DownloadedMediaKind.UNKNOWN -> Icons.Rounded.Folder
-                            },
-                            contentDescription = null,
-                            tint = badgeColor,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // Bottom-right play overlay on the thumbnail
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(2.dp)
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.65f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = when (mediaKind) {
-                                DownloadedMediaKind.VIDEO -> Icons.Rounded.PlayArrow
-                                DownloadedMediaKind.IMAGE -> Icons.Rounded.Image
-                                DownloadedMediaKind.AUDIO -> Icons.Rounded.MusicNote
-                                DownloadedMediaKind.UNKNOWN -> Icons.Rounded.Folder
-                            },
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(8.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                // 2. Clean Typography and Meta Information
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = OmniGetDesignTokens.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    
-                    Spacer(modifier = Modifier.height(4.dp))
-                    
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Extension Badge
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(badgeColor.copy(alpha = 0.15f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = formatText,
-                                color = badgeColor,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp)
-                            )
-                        }
-
-                        // Size and Date joined as a single non-wrapping block
-                        val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()) }
-                        val formattedDate = remember(item.timestamp) { sdf.format(Date(item.timestamp)) }
-                        val metaText = remember(fileSizeText, formattedDate) {
-                            if (isCompleted) {
-                                "$fileSizeText  •  $formattedDate"
-                            } else {
-                                fileSizeText
-                            }
-                        }
-                        Text(
-                            text = metaText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OmniGetDesignTokens.TextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // 3. Compact Actions: Share and Delete (Play is handled via clicking the card)
-                val isFailed = item.statusText.contains("فشل")
-                if ((isCompleted && item.localUri != null && File(item.localUri).exists()) || isFailed) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (!isFailed) {
-                            // Share
-                            IconButton(
-                                onClick = {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = mediaKind.mimeType
-                                            putExtra(Intent.EXTRA_STREAM, Uri.parse(item.localUri))
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        val chooser = Intent.createChooser(intent, "مشاركة الملف")
-                                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        context.startActivity(chooser)
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "فشلت مشاركة الملف", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Share,
-                                    contentDescription = "Share",
-                                    tint = OmniGetDesignTokens.TextPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        // Delete
-                        IconButton(
-                            onClick = { 
-                                if (isFailed) {
-                                    // Delete directly without confirmation for failed items to keep experience slick
-                                    downloadViewModel.deleteDownload(item.id)
-                                } else {
-                                    showDeleteConfirm = true 
-                                }
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Delete",
-                                tint = OmniGetDesignTokens.TextMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Real-Time Download Progress Indicator for active downloads
-            if (item.progress >= 0f && item.progress < 1.0f && !isCompleted && !item.statusText.contains("فشل")) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { item.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
-                    color = OmniGetDesignTokens.Accent,
-                    trackColor = OmniGetDesignTokens.Surface2
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = buildString {
-                            append(item.statusText)
-                            val etaText = com.example.download.DownloadFormat.eta(item.etaSeconds)
-                            if (etaText.isNotEmpty()) {
-                                append(" • ")
-                                append(etaText)
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OmniGetDesignTokens.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = buildString {
-                            append("${(item.progress * 100).toInt()}%")
-                            val speedText = com.example.download.DownloadFormat.speed(item.speedBytesPerSec)
-                            if (speedText.isNotEmpty()) {
-                                append(" • ")
-                                append(speedText)
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = OmniGetDesignTokens.Accent,
-                        fontSize = 11.sp
-                    )
-                    if (!item.statusText.contains("فشل") && item.statusText != "تم إلغاء التنزيل") {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .clickable { downloadViewModel.cancelDownload(item.id) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "إلغاء التنزيل",
-                                tint = OmniGetDesignTokens.DangerText,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
-            } else if (item.progress == -1f && !isCompleted) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
-                    color = OmniGetDesignTokens.Accent,
-                    trackColor = OmniGetDesignTokens.Surface2
-                )
-            } else if (item.statusText.contains("فشل")) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = item.statusText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                    color = OmniGetDesignTokens.DangerText,
-                    fontSize = 11.sp
-                )
-            }
-        }
-    }
-
-    if (showDeleteConfirm) {
-        Dialog(
-            onDismissRequest = { showDeleteConfirm = false }
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 320.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF000000))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
-                    .padding(24.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // 1. Subtle, clean danger icon
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEF4444).copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = Color(0xFFEF4444),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // 2. Title
-                    Text(
-                        text = "حذف الملف نهائياً؟",
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = CoveArabic,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // 3. Message
-                    Text(
-                        text = "سيؤدي هذا إلى حذف الملف من جهازك بشكل نهائي ولا يمكن التراجع عن هذا الإجراء.",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 13.sp,
-                        fontFamily = CoveArabic,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 20.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    // 4. Clean matte action buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Cancel button
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable { showDeleteConfirm = false },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "إلغاء",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = CoveArabic
-                            )
-                        }
-
-                        // Delete button
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFDC2626))
-                                .clickable {
-                                    downloadViewModel.deleteDownload(item.id)
-                                    showDeleteConfirm = false
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "حذف",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = CoveArabic
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 

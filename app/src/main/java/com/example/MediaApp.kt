@@ -2,6 +2,8 @@ package com.example
 
 import android.app.Application
 import android.util.Log
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.example.api.NetworkModule
 import com.example.api.OkHttpDownloader
 import org.schabi.newpipe.extractor.NewPipe
@@ -10,11 +12,18 @@ import com.yausername.ffmpeg.FFmpeg
 import com.yausername.aria2c.Aria2c
 import kotlinx.coroutines.launch
 
-class MediaApp : Application() {
+class MediaApp : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .allowHardware(false)
+            .build()
+    }
+
     override fun onCreate() {
         super.onCreate()
         
         NetworkModule.applicationContext = this
+        com.example.data.AppSettingsStore.init(this)
         
         try {
             NewPipe.init(OkHttpDownloader(NetworkModule.okHttpClient))

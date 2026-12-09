@@ -34,7 +34,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="اسم الملف"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/notification_title"
             android:textSize="13sp"
             android:textStyle="bold" />
 
@@ -46,7 +46,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="اكتمل التنزيل"
-            android:textColor="#94A3B8"
+            android:textColor="@color/notification_subtext"
             android:textSize="11sp" />
     </LinearLayout>
 

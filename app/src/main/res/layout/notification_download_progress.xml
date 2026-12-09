@@ -31,7 +31,7 @@
         android:layout_centerVertical="true"
         android:gravity="end"
         android:minWidth="40dp"
-        android:textColor="#60A5FA"
+        android:textColor="@color/notification_accent"
         android:textSize="13sp"
         android:textStyle="bold" />
 
@@ -52,7 +52,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#F2FFFFFF"
+            android:textColor="@color/notification_title"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -63,7 +63,7 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#99EBEBF5"
+            android:textColor="@color/notification_subtext"
             android:textSize="12sp" />
 
         <ProgressBar
@@ -72,11 +72,11 @@
             android:layout_width="match_parent"
             android:layout_height="4dp"
             android:layout_marginTop="6dp"
-            android:indeterminateTint="#60A5FA"
+            android:indeterminateTint="@color/notification_accent"
             android:max="100"
             android:progress="0"
-            android:progressBackgroundTint="#33FFFFFF"
-            android:progressTint="#60A5FA" />
+            android:progressBackgroundTint="@color/notification_progress_track"
+            android:progressTint="@color/notification_accent" />
     </LinearLayout>
 
 </RelativeLayout>

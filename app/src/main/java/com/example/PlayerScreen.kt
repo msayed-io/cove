@@ -90,7 +90,15 @@ fun rememberMediaThumbnail(localUri: String?): Any? {
                         try {
                             retriever.setDataSource(localUri)
                             val bitmap = retriever.getFrameAtTime(1000000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            value = bitmap
+                            value = if (
+                                bitmap != null &&
+                                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                bitmap.config == android.graphics.Bitmap.Config.HARDWARE
+                            ) {
+                                bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            } else {
+                                bitmap
+                            }
                         } catch (e: Exception) {
                             value = null
                         } finally {
@@ -114,6 +122,7 @@ fun MiniPlayer(
     viewModel: PlayerViewModel,
     onClick: () -> Unit
 ) {
+    val colors = CoveColors
     val currentMediaItem by viewModel.currentMediaItem.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val player by viewModel.player.collectAsState()
@@ -127,9 +136,16 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
+                .specularRim(
+                    target = CoveRimTarget.MINI_PLAYER_CAPSULE,
+                    capsule = true
+                )
                 .clip(CircleShape)
-                .background(Color(0xFF000000))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                .background(colors.elevated)
+                .then(
+                    if (colors.isDark) Modifier
+                    else Modifier.border(0.8.dp, colors.borderStandard, CircleShape)
+                )
                 .clickable { onClick() }
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -148,7 +164,7 @@ fun MiniPlayer(
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = currentMediaItem?.mediaMetadata?.title?.toString() ?: "Unknown",
-                color = Color.White,
+                color = colors.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -156,10 +172,10 @@ fun MiniPlayer(
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = { if (isPlaying) player?.pause() else player?.play() }) {
-                Icon(imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null, tint = CG.CobaltGlow)
+                Icon(imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.accentGlow)
             }
             IconButton(onClick = { player?.stop(); player?.clearMediaItems() }) {
-                Icon(imageVector = Icons.Rounded.Close, contentDescription = null, tint = CG.TextMuted)
+                Icon(imageVector = Icons.Rounded.Close, contentDescription = null, tint = colors.textMuted)
             }
         }
     }
@@ -182,13 +198,17 @@ fun FullPlayerScreen(
     val currentIndex by viewModel.currentIndex.collectAsState()
     val durationMs by viewModel.playbackDuration.collectAsState()
     val progress by viewModel.playbackProgress.collectAsState()
+    val colors = CoveColors
+    val isDarkTheme = colors.isDark
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    LaunchedEffect(activity, isLandscape) {
+    LaunchedEffect(activity, isLandscape, isDarkTheme) {
         activity?.window?.let { window ->
             val bars = WindowInsetsControllerCompat(window, window.decorView)
+            bars.isAppearanceLightStatusBars = false
+            bars.isAppearanceLightNavigationBars = if (isLandscape) false else !isDarkTheme
             if (isLandscape) {
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
@@ -198,12 +218,15 @@ fun FullPlayerScreen(
         }
     }
 
-    DisposableEffect(activity) {
+    DisposableEffect(activity, isDarkTheme) {
         onDispose {
             if (activity?.isChangingConfigurations != true) {
                 activity?.window?.let { window ->
-                    WindowInsetsControllerCompat(window, window.decorView)
-                        .show(WindowInsetsCompat.Type.systemBars())
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !isDarkTheme
+                        isAppearanceLightNavigationBars = !isDarkTheme
+                        show(WindowInsetsCompat.Type.systemBars())
+                    }
                 }
             }
         }
@@ -258,9 +281,17 @@ fun FullPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CG.Void)
+            .background(colors.void)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (!isLandscape) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .windowInsetsTopHeight(WindowInsets.statusBars)
+                )
+            }
 
             // ------------------------------------------------------------------
             // 1) Stage: fixed 16:9 player on top (Snaptube / YouTube layout).
@@ -433,6 +464,11 @@ fun FullPlayerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.TopCenter)
+                                .windowInsetsPadding(
+                                    WindowInsets.displayCutout.only(
+                                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                    )
+                                )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -479,14 +515,15 @@ fun FullPlayerScreen(
 
             if (!isLandscape) {
                 // ------------------------------------------------------------------
-                // 2) Portrait details below the fixed player. In landscape, the video owns
-                //    the full available area so it keeps its proper aspect and controls.
+                // 2) Portrait details below the fixed player. Adapts to Light/Dark mode.
                 // ------------------------------------------------------------------
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .background(colors.void)
                         .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
                         .padding(horizontal = 16.dp)
                         .padding(top = 14.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -497,7 +534,7 @@ fun FullPlayerScreen(
                             fontWeight = FontWeight.Bold,
                             lineHeight = 22.sp
                         ),
-                        color = Color.White,
+                        color = colors.textPrimary,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -511,7 +548,7 @@ fun FullPlayerScreen(
                     Text(
                         text = metaText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.55f)
+                        color = colors.textSecondary
                     )
 
                     Row(
@@ -532,8 +569,8 @@ fun FullPlayerScreen(
                                 .height(46.dp),
                             shape = RoundedCornerShape(99.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CG.Platinum,
-                                contentColor = CG.Void
+                                containerColor = colors.accentPrimary,
+                                contentColor = colors.onAccentPrimary
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
@@ -545,13 +582,13 @@ fun FullPlayerScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Download,
                                     contentDescription = null,
-                                    tint = CG.Void,
+                                    tint = colors.onAccentPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(7.dp))
                                 Text(
                                     text = if (isLocal) "محمل بالفعل" else "تحميل الوسائط",
-                                    color = CG.Void,
+                                    color = colors.onAccentPrimary,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
@@ -569,7 +606,12 @@ fun FullPlayerScreen(
                                     "تم تشغيل وضع الاستماع بالخلفية! يمكنك إغلاق التطبيق الآن.",
                                     Toast.LENGTH_LONG
                                 ).show()
-                            }
+                            },
+                            fillColor = if (colors.isDark) Color(0xFF000000) else colors.elevated,
+                            washAlpha = if (colors.isDark) 0.68f else 0.95f,
+                            iconTint = colors.textPrimary,
+                            borderColor = colors.borderStandard,
+                            borderWidth = if (colors.isDark) 0.dp else 0.8.dp
                         )
 
                         GalleryRoundButton(
@@ -587,17 +629,21 @@ fun FullPlayerScreen(
                                     putExtra(Intent.EXTRA_TEXT, shareUrl)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "مشاركة الرابط"))
-                            }
+                            },
+                            fillColor = if (colors.isDark) Color(0xFF000000) else colors.elevated,
+                            washAlpha = if (colors.isDark) 0.68f else 0.95f,
+                            iconTint = colors.textPrimary,
+                            borderColor = colors.borderStandard,
+                            borderWidth = if (colors.isDark) 0.dp else 0.8.dp
                         )
                     }
 
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    HorizontalDivider(color = colors.divider)
 
-                    // "قائمة التشغيل التالية" — cards identical to the search-result cards.
                     Text(
                         text = "قائمة التشغيل التالية",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
+                        color = colors.textPrimary
                     )
 
                     val upNext = queue.mapIndexedNotNull { index, item ->
@@ -607,7 +653,7 @@ fun FullPlayerScreen(
                         Text(
                             text = "لا توجد مقاطع تالية في القائمة",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.5f),
+                            color = colors.textSecondary,
                             modifier = Modifier.fillMaxWidth(),
                             textAlign = TextAlign.Center
                         )
@@ -630,21 +676,21 @@ fun FullPlayerScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(CG.Elevated.copy(alpha = 0.96f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                    .background(colors.elevated.copy(alpha = 0.96f))
+                    .border(1.dp, colors.borderStandard, RoundedCornerShape(24.dp))
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = "تعذر تشغيل المقطع",
-                    color = Color.White,
+                    color = colors.textPrimary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = error,
-                    color = CG.TextMuted,
+                    color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
@@ -653,9 +699,9 @@ fun FullPlayerScreen(
                 Button(
                     onClick = { viewModel.retryCurrentQueueItem() },
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = CG.Platinum, contentColor = CG.Void)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccentPrimary)
                 ) {
-                    Text("إعادة المحاولة", fontWeight = FontWeight.Bold)
+                    Text("إعادة المحاولة", fontWeight = FontWeight.Bold, color = colors.onAccentPrimary)
                 }
             }
         }
@@ -729,6 +775,7 @@ private fun PlayerUpNextCard(
     item: PlayableItem,
     onClick: () -> Unit
 ) {
+    val colors = CoveColors
     val thumbnail = if (item.isLocal) {
         rememberMediaThumbnail(item.thumbnailUrl.ifBlank { item.url })
     } else {
@@ -750,7 +797,7 @@ private fun PlayerUpNextCard(
                 modifier = Modifier
                     .size(120.dp, 72.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black)
+                    .background(colors.surfaceSubtle)
             ) {
                 AsyncImage(
                     model = thumbnail,
@@ -801,7 +848,7 @@ private fun PlayerUpNextCard(
                         fontWeight = FontWeight.Medium,
                         lineHeight = 20.sp
                     ),
-                    color = OmniGetDesignTokens.TextPrimary,
+                    color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -809,7 +856,7 @@ private fun PlayerUpNextCard(
                 Text(
                     text = item.artist,
                     style = MaterialTheme.typography.labelSmall,
-                    color = OmniGetDesignTokens.TextSecondary,
+                    color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

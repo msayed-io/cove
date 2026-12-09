@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="notification_title">#F2FFFFFF</color>
+    <color name="notification_subtext">#99EBEBF5</color>
+    <color name="notification_accent">#FF60A5FA</color>
+    <color name="notification_progress_track">#33FFFFFF</color>
+</resources>

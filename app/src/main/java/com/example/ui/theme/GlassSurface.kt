@@ -29,9 +29,11 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -322,7 +324,8 @@ internal fun renderGlassBitmap(
     targetWidthPx: Int,
     targetHeightPx: Int,
     blurRadiusPx: Int,
-    saturation: Float = GlassMath.DEFAULT_VIBRANCY
+    saturation: Float = GlassMath.DEFAULT_VIBRANCY,
+    dimBackdrop: Boolean = true
 ): Bitmap? {
     if (targetWidthPx <= 0 || targetHeightPx <= 0 || source.width <= 0 || source.height <= 0) {
         return null
@@ -365,7 +368,9 @@ internal fun renderGlassBitmap(
     exact.recycle()
     GlassMath.stackBlur(working, GlassMath.blurRadiusPx(renderRadius))
     GlassMath.saturate(working, saturation)
-    GlassMath.dim(working)
+    if (dimBackdrop) {
+        GlassMath.dim(working)
+    }
 
     val output = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
     output.setPixels(working.pixels, 0, renderWidth, 0, 0, renderWidth, renderHeight)
@@ -378,8 +383,8 @@ private object GlassCache {
     private var bitmap: Bitmap? = null
 
     @Synchronized
-    fun get(sourceKey: String, width: Int, height: Int, blur: Int, saturation: Float): Bitmap? {
-        return if (key == "$sourceKey|$width|$height|$blur|$saturation") bitmap else null
+    fun get(sourceKey: String, width: Int, height: Int, blur: Int, saturation: Float, dimBackdrop: Boolean): Bitmap? {
+        return if (key == "$sourceKey|$width|$height|$blur|$saturation|$dimBackdrop") bitmap else null
     }
 
     @Synchronized
@@ -389,9 +394,10 @@ private object GlassCache {
         height: Int,
         blur: Int,
         saturation: Float,
+        dimBackdrop: Boolean,
         value: Bitmap?
     ) {
-        key = "$sourceKey|$width|$height|$blur|$saturation"
+        key = "$sourceKey|$width|$height|$blur|$saturation|$dimBackdrop"
         bitmap = value
     }
 }
@@ -406,12 +412,13 @@ internal fun rememberGlassImage(
     targetWidthPx: Int,
     targetHeightPx: Int,
     blurRadiusPx: Int,
-    saturation: Float = GlassMath.DEFAULT_VIBRANCY
+    saturation: Float = GlassMath.DEFAULT_VIBRANCY,
+    dimBackdrop: Boolean = true
 ): ImageBitmap? {
     val state = remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(sourceKey, sourceBitmap, targetWidthPx, targetHeightPx, blurRadiusPx, saturation) {
+    LaunchedEffect(sourceKey, sourceBitmap, targetWidthPx, targetHeightPx, blurRadiusPx, saturation, dimBackdrop) {
         val bitmap = sourceBitmap ?: return@LaunchedEffect
-        val cached = GlassCache.get(sourceKey, targetWidthPx, targetHeightPx, blurRadiusPx, saturation)
+        val cached = GlassCache.get(sourceKey, targetWidthPx, targetHeightPx, blurRadiusPx, saturation, dimBackdrop)
         if (cached != null) {
             state.value = cached.asImageBitmap()
             return@LaunchedEffect
@@ -419,10 +426,10 @@ internal fun rememberGlassImage(
         delay(60)
         try {
             val rendered = withContext(Dispatchers.Default) {
-                renderGlassBitmap(bitmap, targetWidthPx, targetHeightPx, blurRadiusPx, saturation)
+                renderGlassBitmap(bitmap, targetWidthPx, targetHeightPx, blurRadiusPx, saturation, dimBackdrop)
             }
             if (rendered != null) {
-                GlassCache.put(sourceKey, targetWidthPx, targetHeightPx, blurRadiusPx, saturation, rendered)
+                GlassCache.put(sourceKey, targetWidthPx, targetHeightPx, blurRadiusPx, saturation, dimBackdrop, rendered)
                 state.value = rendered.asImageBitmap()
             }
         } catch (t: Throwable) {
@@ -468,82 +475,130 @@ fun rememberScreenSizePx(): Pair<Int, Int> {
 /**
  * التقاط تدرجات تطبيق Cove الحالية برمجياً كعينة للمحرك (Cobalt Atmospheric Gradient)
  */
-fun createCobaltAtmosphereBitmap(width: Int = 360, height: Int = 800): Bitmap {
+fun createCobaltAtmosphereBitmap(width: Int = 360, height: Int = 800, isDark: Boolean = true): Bitmap {
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-
-    // 1) Void base (#000000 Pure Black)
-    canvas.drawColor(android.graphics.Color.BLACK)
-
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    // 2) Radial bloom at (50%, 12%)
-    val bloomRadius = width * 1.05f
-    paint.shader = RadialGradient(
-        width * 0.5f,
-        height * 0.12f,
-        bloomRadius,
-        intArrayOf(
-            android.graphics.Color.argb(0x8C, 0x25, 0x63, 0xEB),
-            android.graphics.Color.argb(0x42, 0x1D, 0x4E, 0xD8),
-            android.graphics.Color.argb(0x00, 0x00, 0x00, 0x00)
-        ),
-        floatArrayOf(0f, 0.45f, 0.85f),
-        Shader.TileMode.CLAMP
-    )
-    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+    if (isDark) {
+        // 1) Void base (#000000 Pure Black)
+        canvas.drawColor(android.graphics.Color.BLACK)
 
-    // 3) Blurred orb at top
-    val orbRadius = width * 0.80f
-    paint.shader = RadialGradient(
-        width * 0.5f,
-        height * 0.04f,
-        orbRadius,
-        intArrayOf(
-            android.graphics.Color.argb(0x55, 0x38, 0x82, 0xF6),
-            android.graphics.Color.argb(0x00, 0x25, 0x63, 0xEB)
-        ),
-        floatArrayOf(0f, 1f),
-        Shader.TileMode.CLAMP
-    )
-    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        // 2) Radial bloom at (50%, 12%)
+        val bloomRadius = width * 1.05f
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.12f,
+            bloomRadius,
+            intArrayOf(
+                android.graphics.Color.argb(0x8C, 0x25, 0x63, 0xEB),
+                android.graphics.Color.argb(0x42, 0x1D, 0x4E, 0xD8),
+                android.graphics.Color.argb(0x00, 0x00, 0x00, 0x00)
+            ),
+            floatArrayOf(0f, 0.45f, 0.85f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
 
-    // 4) Bottom ambient subtle cobalt glow (enhances dock/footer glass reflection)
-    paint.shader = RadialGradient(
-        width * 0.5f,
-        height * 0.92f,
-        width * 0.70f,
-        intArrayOf(
-            android.graphics.Color.argb(0x25, 0x1E, 0x40, 0xAF),
-            android.graphics.Color.argb(0x00, 0x00, 0x00, 0x00)
-        ),
-        floatArrayOf(0f, 1f),
-        Shader.TileMode.CLAMP
-    )
-    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        // 3) Blurred orb at top
+        val orbRadius = width * 0.80f
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.04f,
+            orbRadius,
+            intArrayOf(
+                android.graphics.Color.argb(0x55, 0x38, 0x82, 0xF6),
+                android.graphics.Color.argb(0x00, 0x25, 0x63, 0xEB)
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+
+        // 4) Bottom ambient subtle cobalt glow (enhances dock/footer glass reflection)
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.92f,
+            width * 0.70f,
+            intArrayOf(
+                android.graphics.Color.argb(0x25, 0x1E, 0x40, 0xAF),
+                android.graphics.Color.argb(0x00, 0x00, 0x00, 0x00)
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+    } else {
+        // Light Alabaster base (#F4F6FA) + subtle cool cobalt & crystalline white reflections
+        canvas.drawColor(android.graphics.Color.rgb(0xF4, 0xF6, 0xFA))
+
+        val bloomRadius = width * 1.05f
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.12f,
+            bloomRadius,
+            intArrayOf(
+                android.graphics.Color.argb(0x45, 0x93, 0xC5, 0xFD),
+                android.graphics.Color.argb(0x22, 0xBF, 0xDB, 0xFE),
+                android.graphics.Color.argb(0x00, 0xF4, 0xF6, 0xFA)
+            ),
+            floatArrayOf(0f, 0.45f, 0.85f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.04f,
+            width * 0.80f,
+            intArrayOf(
+                android.graphics.Color.argb(0x88, 0xFF, 0xFF, 0xFF),
+                android.graphics.Color.argb(0x00, 0xFF, 0xFF, 0xFF)
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+
+        paint.shader = RadialGradient(
+            width * 0.5f,
+            height * 0.92f,
+            width * 0.70f,
+            intArrayOf(
+                android.graphics.Color.argb(0x2A, 0x60, 0xA5, 0xFA),
+                android.graphics.Color.argb(0x00, 0xF4, 0xF6, 0xFA)
+            ),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+    }
 
     return bitmap
 }
 
 /**
- * يوفر عينة زجاج حية مبنية على تدرجات تطبيق Cove الحالية مع تمويه كثيف وتعتيم ناعم.
+ * يوفر عينة زجاج حية مبنية على تدرجات تطبيق Cove الحالية مع تمويه كثيف وتعتيم ناعم في الوضع الداكن
+ * وإشراقة بلورية في الوضع الفاتح.
  */
 @Composable
 fun rememberCobaltGlassSampler(
     blurRadius: Int = 25,
     opacity: Float = GlassMath.DEFAULT_TINT_ALPHA
 ): GlassSampler? {
+    val isDark = CoveColors.isDark
     val (screenWidth, screenHeight) = rememberScreenSizePx()
-    val atmosphereBitmap = remember {
-        createCobaltAtmosphereBitmap(width = 360, height = 800)
+    val atmosphereBitmap = remember(isDark) {
+        createCobaltAtmosphereBitmap(width = 360, height = 800, isDark = isDark)
     }
     val glassImage = rememberGlassImage(
         sourceBitmap = atmosphereBitmap,
-        sourceKey = "cove_atmospheric_backdrop",
+        sourceKey = if (isDark) "cove_atmospheric_backdrop_dark" else "cove_atmospheric_backdrop_light",
         targetWidthPx = screenWidth,
         targetHeightPx = screenHeight,
         blurRadiusPx = blurRadius,
-        saturation = GlassMath.DEFAULT_VIBRANCY
+        saturation = GlassMath.DEFAULT_VIBRANCY,
+        dimBackdrop = isDark
     )
     return remember(glassImage, screenWidth, screenHeight, opacity) {
         if (glassImage != null && screenWidth > 0 && screenHeight > 0) {
@@ -568,8 +623,12 @@ private class GlassSurfaceNode(
     var borderWidth: Dp,
     var rimWidth: Dp,
     var radius: Dp,
-    var capsule: Boolean
-) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    var capsule: Boolean,
+    var disableNativeRim: Boolean
+) : Modifier.Node(),
+    DrawModifierNode,
+    GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode {
 
     var positionInWindow: Offset = Offset.Zero
 
@@ -578,7 +637,8 @@ private class GlassSurfaceNode(
     }
 
     override fun ContentDrawScope.draw() {
-        val active = sampler
+        val reducedTransparency = currentValueOf(LocalSpecularRimConfig).reducedTransparency
+        val active = if (reducedTransparency) null else sampler
         val radiusPx = if (capsule) size.height / 2f else radius.toPx()
         val shapePath = Path().apply {
             addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx)))
@@ -615,42 +675,44 @@ private class GlassSurfaceNode(
                 // ٢) طبقة الثيم والتعتيم لحفظ وضوح الخط
                 drawRect(color = fillColor.copy(alpha = tintAlpha))
             } else {
-                // في غياب العينة: التعبئة الصلبة القياسية
-                drawRect(color = fillColor)
+                // في غياب العينة أو عند تقليل الشفافية: التعبئة الصلبة القياسية
+                drawRect(color = fillColor.copy(alpha = 1f))
             }
         }
 
-        // ٣) الحافة واللمعة الضوئية العلوية
-        if (active == null) {
-            val width = borderWidth.toPx()
-            if (width > 0f) {
-                drawPath(
-                    path = edgePath(width, size.width, size.height, radiusPx),
-                    color = borderColor,
-                    style = Stroke(width = width)
-                )
-            }
-        } else {
-            val themeWidth = borderWidth.toPx()
-            if (themeWidth > 0f) {
-                clipPath(shapePath) {
+        // ٣) الحافة واللمعة الضوئية العلوية (تُعطَّل عند امتلاك الحافة الفيزيائية)
+        if (!disableNativeRim) {
+            if (active == null) {
+                val width = borderWidth.toPx()
+                if (width > 0f) {
                     drawPath(
-                        path = edgePath(themeWidth, size.width, size.height, radiusPx),
+                        path = edgePath(width, size.width, size.height, radiusPx),
                         color = borderColor,
-                        style = Stroke(width = themeWidth)
+                        style = Stroke(width = width)
                     )
                 }
-            }
-            // لمعة الحافة العلوية والجانبية
-            val rimW = rimWidth.toPx()
-            if (rimW > 0f) {
-                val brush = Brush.verticalGradient(
-                    colorStops = rimColorStops(),
-                    startY = 0f,
-                    endY = size.height
-                )
-                clipPath(shapePath) {
-                    drawPath(path = edgePath(rimW, size.width, size.height, radiusPx), brush = brush, style = Stroke(width = rimW))
+            } else {
+                val themeWidth = borderWidth.toPx()
+                if (themeWidth > 0f) {
+                    clipPath(shapePath) {
+                        drawPath(
+                            path = edgePath(themeWidth, size.width, size.height, radiusPx),
+                            color = borderColor,
+                            style = Stroke(width = themeWidth)
+                        )
+                    }
+                }
+                // لمعة الحافة العلوية والجانبية
+                val rimW = rimWidth.toPx()
+                if (rimW > 0f) {
+                    val brush = Brush.verticalGradient(
+                        colorStops = rimColorStops(),
+                        startY = 0f,
+                        endY = size.height
+                    )
+                    clipPath(shapePath) {
+                        drawPath(path = edgePath(rimW, size.width, size.height, radiusPx), brush = brush, style = Stroke(width = rimW))
+                    }
                 }
             }
         }
@@ -699,7 +761,8 @@ private class GlassSurfaceElement(
     val borderWidth: Dp,
     val rimWidth: Dp,
     val radius: Dp,
-    val capsule: Boolean
+    val capsule: Boolean,
+    val disableNativeRim: Boolean
 ) : ModifierNodeElement<GlassSurfaceNode>() {
 
     override fun create(): GlassSurfaceNode = GlassSurfaceNode(
@@ -710,7 +773,8 @@ private class GlassSurfaceElement(
         borderWidth = borderWidth,
         rimWidth = rimWidth,
         radius = radius,
-        capsule = capsule
+        capsule = capsule,
+        disableNativeRim = disableNativeRim
     )
 
     override fun update(node: GlassSurfaceNode) {
@@ -722,6 +786,7 @@ private class GlassSurfaceElement(
         node.rimWidth = rimWidth
         node.radius = radius
         node.capsule = capsule
+        node.disableNativeRim = disableNativeRim
     }
 
     override fun equals(other: Any?): Boolean {
@@ -734,7 +799,8 @@ private class GlassSurfaceElement(
             borderWidth == other.borderWidth &&
             rimWidth == other.rimWidth &&
             radius == other.radius &&
-            capsule == other.capsule
+            capsule == other.capsule &&
+            disableNativeRim == other.disableNativeRim
     }
 
     override fun hashCode(): Int {
@@ -746,6 +812,7 @@ private class GlassSurfaceElement(
         result = 31 * result + rimWidth.hashCode()
         result = 31 * result + radius.hashCode()
         result = 31 * result + capsule.hashCode()
+        result = 31 * result + disableNativeRim.hashCode()
         return result
     }
 }
@@ -761,7 +828,8 @@ fun Modifier.glassSurface(
     borderColor: Color = Color.White.copy(alpha = 0.12f),
     borderWidth: Dp = 0.6.dp,
     rimWidth: Dp = GlassMath.EDGE_RIM_WIDTH_DP.dp,
-    capsule: Boolean = false
+    capsule: Boolean = false,
+    disableNativeRim: Boolean = false
 ): Modifier = this.then(
     GlassSurfaceElement(
         sampler = sampler,
@@ -771,7 +839,8 @@ fun Modifier.glassSurface(
         borderWidth = borderWidth,
         rimWidth = rimWidth,
         radius = radius,
-        capsule = capsule
+        capsule = capsule,
+        disableNativeRim = disableNativeRim
     )
 )
 
@@ -780,13 +849,14 @@ fun Modifier.glassSurface(
  */
 @Composable
 fun Modifier.glassSurface(
-    fillColor: Color = CG.SearchBar,
+    fillColor: Color = CoveColors.searchBar,
     tintAlpha: Float = GlassMath.DEFAULT_TINT_ALPHA,
     radius: Dp = 20.dp,
-    borderColor: Color = Color.White.copy(alpha = 0.12f),
+    borderColor: Color = CoveColors.borderStandard,
     borderWidth: Dp = 0.6.dp,
     rimWidth: Dp = GlassMath.EDGE_RIM_WIDTH_DP.dp,
     capsule: Boolean = false,
+    disableNativeRim: Boolean = false,
     sampler: GlassSampler? = LocalGlassSampler.current
 ): Modifier = this.then(
     GlassSurfaceElement(
@@ -797,6 +867,7 @@ fun Modifier.glassSurface(
         borderWidth = borderWidth,
         rimWidth = rimWidth,
         radius = radius,
-        capsule = capsule
+        capsule = capsule,
+        disableNativeRim = disableNativeRim
     )
 )

@@ -10,7 +10,9 @@ import kotlinx.serialization.json.JsonPrimitive
 internal data class SocialPostMediaItem(
     val url: String,
     val isVideo: Boolean,
-    val thumbnailUrl: String
+    val thumbnailUrl: String,
+    /** Text the author wrote under the post; the same for every item of a carousel. */
+    val caption: String? = null
 )
 
 /**
@@ -132,7 +134,9 @@ internal object SocialMediaPostResolver {
             // extractor fallback rather than report a partial carousel as complete.
             result += resolveSingleItem(media) ?: return null
         }
-        return result.takeIf { it.isNotEmpty() }
+        // The caption belongs to the post itself, not to its carousel children.
+        val caption = (post["caption"] as? JsonObject)?.stringValue("text")
+        return result.takeIf { it.isNotEmpty() }?.map { it.copy(caption = caption) }
     }
 
     private fun resolveSingleItem(media: JsonObject): SocialPostMediaItem? {

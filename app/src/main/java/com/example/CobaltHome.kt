@@ -18,16 +18,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,17 +91,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.download.DownloadFormat
+import androidx.compose.ui.zIndex
 import com.example.ui.theme.CG
 import com.example.ui.theme.CobaltAtmosphericBackground
+import com.example.ui.theme.CoveColors
+import com.example.ui.theme.CoveProgressiveTopBlur
 import com.example.ui.theme.GlassMaterial
 import com.example.ui.theme.glass
 import com.example.ui.theme.pressClickEffect
+import com.example.ui.theme.progressiveBlurBackdrop
+import com.example.ui.theme.rememberProgressiveBlurBackdrop
 import com.example.ui.theme.CoveArabic
 import com.example.ui.theme.CoveBrand
+import com.example.ui.theme.CoveRimTarget
 import com.example.ui.theme.ArabicHeaviest
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.liquidGlass
 import com.example.ui.theme.GlassMath
+import com.example.ui.theme.specularRim
 
 // ============================================================================
 // Cove — Cobalt Glass Home (S3)
@@ -120,7 +133,13 @@ fun CobaltHome(
     val searchSuggestions by searchViewModel.suggestions.collectAsState()
     val suggestionsActive by searchViewModel.searchSuggestionsActive.collectAsState()
     val suggestionsLoading by searchViewModel.suggestionsLoading.collectAsState()
-    var quickMode by remember { mutableStateOf(QuickMode.UHD) }
+    val appSettings by com.example.data.AppSettingsStore.settings.collectAsState()
+    var quickMode by remember(appSettings.defaultFormat) {
+        mutableStateOf(
+            if (appSettings.defaultFormat == com.example.data.DefaultDownloadFormat.AUDIO) QuickMode.MP3
+            else QuickMode.UHD
+        )
+    }
     var pasteToast by remember { mutableStateOf(false) }
     var emptyToast by remember { mutableStateOf(false) }
     var showTerms by remember { mutableStateOf(false) }
@@ -144,25 +163,41 @@ fun CobaltHome(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val availableHeight = maxHeight
-        val scrollState = rememberScrollState()
+    val scrollState = rememberScrollState()
+    val homeBackdrop = rememberProgressiveBlurBackdrop()
+    val homeInvalidationKey: () -> Any = {
+        scrollState.value.toLong() xor scrapingState.hashCode().toLong()
+    }
+    val isScrolled by remember { derivedStateOf { scrollState.value > 8 } }
 
-        // المحتوى القابل للتمرير موزع بتناسق رأسي كامل
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp)
-                .padding(top = 16.dp)
-                .padding(bottom = 112.dp)
-                .defaultMinSize(minHeight = (availableHeight - 112.dp).coerceAtLeast(0.dp)),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .zIndex(0f)
+                .progressiveBlurBackdrop(homeBackdrop, homeInvalidationKey)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                    )
+                )
+                .navigationBarsPadding()
         ) {
-            // 1) الترويسة في أعلى الصفحة
-            CobaltTopBar()
+            val availableHeight = maxHeight
+
+            // المحتوى القابل للتمرير موزع بتناسق رأسي كامل داخل المساحة الآمنة
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 12.dp, bottom = 104.dp)
+                    .defaultMinSize(minHeight = (availableHeight - 116.dp).coerceAtLeast(0.dp)),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // 1) الترويسة في أعلى الصفحة
+                CobaltTopBar()
 
             // 2) منتصف الصفحة تمامًا: كتلة الهيرو (النص) وخانة البحث والنتائج
             Column(
@@ -249,7 +284,16 @@ fun CobaltHome(
                                 media = s.media,
                                 defaultAudioOnly = quickMode == QuickMode.MP3,
                                 onStartDownloads = { requests ->
-                                    requests.forEach { r -> viewModel.downloadUrl(r.title, r.url, r.isVideo, r.isAudioOnly, r.thumbnailUrl) }
+                                    requests.forEach { r ->
+                                        viewModel.downloadUrl(
+                                            title = r.title,
+                                            url = r.url,
+                                            isVideo = r.isVideo,
+                                            isAudioOnly = r.isAudioOnly,
+                                            thumbnailUrl = r.thumbnailUrl,
+                                            sourceUrl = r.sourceUrl
+                                        )
+                                    }
                                     onShowStarted(true)
                                 }
                             )
@@ -263,7 +307,18 @@ fun CobaltHome(
 
             // 3) أسفل الصفحة: رابط الشروط فقط بعد حذف زر التنزيل السريع غير الضروري
             CobaltFootnote(onTerms = { showTerms = true })
+            }
         }
+
+        CoveProgressiveTopBlur(
+            backdropLayer = homeBackdrop,
+            invalidationKey = homeInvalidationKey,
+            visible = isScrolled,
+            edgeTailHeight = 56.dp,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(1f)
+        )
 
         if (showTerms) CobaltTermsSheet(onDismiss = { showTerms = false })
     }
@@ -274,6 +329,7 @@ fun CobaltHome(
 // ----------------------------------------------------------------------------
 @Composable
 private fun CobaltTopBar() {
+    val colors = CoveColors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -283,7 +339,7 @@ private fun CobaltTopBar() {
             Icon(
                 imageVector = Icons.Default.AllInclusive,
                 contentDescription = null,
-                tint = CG.TextPrimary,
+                tint = colors.textPrimary,
                 modifier = Modifier.size(28.dp)
             )
             Text(
@@ -292,7 +348,7 @@ private fun CobaltTopBar() {
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 18.sp,
                 letterSpacing = (-0.025).sp,
-                color = CG.TextPrimary
+                color = colors.textPrimary
             )
         }
     }
@@ -303,7 +359,10 @@ private fun CobaltTopBar() {
 // ----------------------------------------------------------------------------
 @Composable
 private fun CobaltHero() {
-    val heroBrush = Brush.horizontalGradient(listOf(CG.CobaltGlow, CG.CobaltLight, CG.Indigo))
+    val colors = CoveColors
+    val heroBrush = Brush.horizontalGradient(
+        listOf(colors.heroGradStart, colors.heroGradMid, colors.heroGradEnd)
+    )
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.hero_title_line_1),
@@ -312,7 +371,7 @@ private fun CobaltHero() {
             fontSize = 30.sp,
             lineHeight = 37.5.sp,
             letterSpacing = (-0.025).sp,
-            color = CG.TextPrimary,
+            color = colors.textPrimary,
             textAlign = TextAlign.Center
         )
         Text(
@@ -332,7 +391,7 @@ private fun CobaltHero() {
             fontWeight = FontWeight.Normal,
             fontSize = 14.sp,
             lineHeight = 22.75.sp,
-            color = CG.TextMuted,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 320.dp)
         )
@@ -358,18 +417,25 @@ private fun CobaltSearchBar(
     emptyToast: Boolean,
     focusRequester: FocusRequester,
 ) {
+    val colors = CoveColors
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .specularRim(
+                    target = CoveRimTarget.SEARCH_BAR_CAPSULE,
+                    capsule = true,
+                    radius = 30.dp
+                )
                 .glassSurface(
-                    fillColor = if (searchFocused) CG.Void else CG.SearchBar,
-                    tintAlpha = if (searchFocused) 1f else 0.52f,
+                    fillColor = if (searchFocused) colors.searchBarFocused else colors.searchBar,
+                    tintAlpha = if (searchFocused) 1f else colors.glassCapsuleAlpha,
                     radius = 30.dp,
                     capsule = true,
-                    borderColor = CG.Border10,
-                    borderWidth = 0.8.dp,
-                    rimWidth = GlassMath.EDGE_RIM_WIDTH_DP.dp
+                    borderColor = colors.borderStandard,
+                    borderWidth = if (colors.isDark) 0.dp else 0.8.dp,
+                    rimWidth = 0.dp,
+                    disableNativeRim = true
                 )
                 .clip(CircleShape)
                 .padding(6.dp),
@@ -380,14 +446,14 @@ private fun CobaltSearchBar(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Brush.horizontalGradient(listOf(CG.Cobalt, CG.CobaltLight)))
+                    .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
                     .pressClickEffect(onPaste),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.ContentPaste,
                     contentDescription = "لصق",
-                    tint = Color.Black,
+                    tint = colors.onAccentPrimary,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -396,8 +462,8 @@ private fun CobaltSearchBar(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(color = CG.TextPrimary, fontSize = 12.sp, fontFamily = CoveArabic),
-                cursorBrush = SolidColor(CG.CobaltLight),
+                textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp, fontFamily = CoveArabic),
+                cursorBrush = SolidColor(colors.accentGlow),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                 modifier = Modifier
@@ -410,7 +476,7 @@ private fun CobaltSearchBar(
                         if (value.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.search_input_placeholder),
-                                color = CG.TextMuted,
+                                color = colors.textSecondary,
                                 fontSize = 12.sp,
                                 fontFamily = CoveArabic
                             )
@@ -430,7 +496,7 @@ private fun CobaltSearchBar(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "بحث",
-                    tint = CG.TextMuted,
+                    tint = colors.textSecondary,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -441,7 +507,7 @@ private fun CobaltSearchBar(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
                     .height(0.5.dp)
-                    .background(CG.Border10)
+                    .background(colors.borderStandard)
             )
             SearchSuggestionsPanel(
                 suggestions = suggestions,
@@ -456,7 +522,7 @@ private fun CobaltSearchBar(
             androidx.compose.animation.AnimatedVisibility(visible = pasteToast, enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
                 Text(
                     text = stringResource(R.string.paste_toast_success),
-                    color = CG.CobaltGlow,
+                    color = colors.accentGlow,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = CoveArabic
@@ -465,7 +531,7 @@ private fun CobaltSearchBar(
             androidx.compose.animation.AnimatedVisibility(visible = emptyToast, enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
                 Text(
                     text = "الصق رابطًا أولًا",
-                    color = CG.CobaltGlow,
+                    color = colors.accentGlow,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = CoveArabic
@@ -481,10 +547,11 @@ private fun CobaltSearchBar(
 
 @Composable
 private fun SegmentedPill(label: String, active: Boolean, onClick: () -> Unit) {
+    val colors = CoveColors
     val modifier = if (active) {
         Modifier
             .clip(CircleShape)
-            .background(Brush.horizontalGradient(listOf(CG.Cobalt, CG.CobaltLight)))
+            .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
             .pressClickEffect(onClick)
             .padding(horizontal = 20.dp, vertical = 6.dp)
     } else {
@@ -495,7 +562,7 @@ private fun SegmentedPill(label: String, active: Boolean, onClick: () -> Unit) {
     }
     Text(
         text = label,
-        color = if (active) Color.White else CG.TextMuted,
+        color = if (active) colors.onAccentPrimary else colors.textSecondary,
         fontSize = 12.sp,
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
         fontFamily = CoveArabic,
@@ -511,6 +578,7 @@ private enum class FeatureBadge { LOCK, CHECK }
 // ----------------------------------------------------------------------------
 @Composable
 private fun CobaltFootnote(onTerms: () -> Unit) {
+    val colors = CoveColors
     Row(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -520,7 +588,7 @@ private fun CobaltFootnote(onTerms: () -> Unit) {
     ) {
         Text(
             text = stringResource(R.string.footnote_pre),
-            color = CG.TextMuted,
+            color = colors.textSecondary,
             fontSize = 11.sp,
             lineHeight = 17.9.sp,
             fontFamily = CoveArabic
@@ -528,12 +596,12 @@ private fun CobaltFootnote(onTerms: () -> Unit) {
         Spacer(Modifier.width(4.dp))
         Text(
             text = stringResource(R.string.footnote_terms_link),
-            color = CG.CobaltGlow,
+            color = colors.accentGlow,
             fontSize = 11.sp,
             fontFamily = CoveArabic,
             modifier = Modifier.pressClickEffect(onTerms)
         )
-        Text(text = ".", color = CG.TextMuted, fontSize = 11.sp, fontFamily = CoveArabic)
+        Text(text = ".", color = colors.textSecondary, fontSize = 11.sp, fontFamily = CoveArabic)
     }
 }
 
@@ -542,17 +610,18 @@ private fun CobaltFootnote(onTerms: () -> Unit) {
 // ----------------------------------------------------------------------------
 @Composable
 fun CobaltPermissionCard(onRequest: () -> Unit) {
+    val colors = CoveColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .liquidGlass(
-                fillColor = Color(0xFF000000),
-                washAlpha = 0.78f,
+                fillColor = colors.glassFill,
+                washAlpha = colors.glassCardWashAlpha,
                 capsule = true,
                 radius = 28.dp,
-                borderColor = Color.White.copy(alpha = 0.16f),
+                borderColor = colors.borderStandard,
                 borderWidth = 0.8.dp,
-                rimLightAlpha = 0.45f,
+                rimLightAlpha = 0f,
                 pressFeedback = false
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -562,20 +631,20 @@ fun CobaltPermissionCard(onRequest: () -> Unit) {
             modifier = Modifier
                 .size(42.dp)
                 .clip(CircleShape)
-                .background(CG.Cobalt.copy(alpha = 0.18f)),
+                .background(colors.badgeSoftBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.FolderOpen,
                 contentDescription = null,
-                tint = CG.CobaltGlow,
+                tint = colors.accentGlow,
                 modifier = Modifier.size(20.dp)
             )
         }
         Spacer(Modifier.width(14.dp))
         Text(
             text = stringResource(R.string.permission_title),
-            color = CG.TextPrimary,
+            color = colors.textPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = CoveArabic,
@@ -588,14 +657,14 @@ fun CobaltPermissionCard(onRequest: () -> Unit) {
             modifier = Modifier
                 .height(40.dp)
                 .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(CG.Cobalt, CG.CobaltGlow)))
+                .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
                 .pressClickEffect(onRequest)
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = stringResource(R.string.permission_btn),
-                color = Color.Black,
+                color = colors.onAccentPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = CoveArabic
@@ -609,42 +678,44 @@ fun CobaltPermissionCard(onRequest: () -> Unit) {
 // ----------------------------------------------------------------------------
 @Composable
 private fun CobaltLoadingCard() {
+    val colors = CoveColors
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(CG.CardAlpha)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+            .background(colors.cardAlpha)
+            .border(1.dp, colors.borderStandard, RoundedCornerShape(20.dp))
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = CG.CobaltLight)
+            CircularProgressIndicator(color = colors.accentPrimary)
             Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.analyzing_link), color = CG.TextMuted, fontSize = 13.sp, fontFamily = CoveArabic)
+            Text(stringResource(R.string.analyzing_link), color = colors.textSecondary, fontSize = 13.sp, fontFamily = CoveArabic)
         }
     }
 }
 
 @Composable
 private fun CobaltErrorCard(message: String) {
+    val colors = CoveColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(CG.CardAlpha)
-            .border(1.dp, CG.ErrorContainer, RoundedCornerShape(20.dp))
+            .background(colors.cardAlpha)
+            .border(1.dp, colors.errorContainer, RoundedCornerShape(20.dp))
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(36.dp).clip(CircleShape).background(CG.ErrorContainer),
+            modifier = Modifier.size(36.dp).clip(CircleShape).background(colors.errorContainer),
             contentAlignment = Alignment.Center
         ) {
-            Icon(imageVector = Icons.Default.Error, contentDescription = null, tint = CG.Error, modifier = Modifier.size(16.dp))
+            Icon(imageVector = Icons.Default.Error, contentDescription = null, tint = colors.error, modifier = Modifier.size(16.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Text(message, color = CG.Error, fontSize = 13.sp, fontFamily = CoveArabic, modifier = Modifier.weight(1f))
+        Text(message, color = colors.error, fontSize = 13.sp, fontFamily = CoveArabic, modifier = Modifier.weight(1f))
     }
 }
 
@@ -654,13 +725,14 @@ private fun CobaltPreviewCard(
     defaultAudioOnly: Boolean,
     onStartDownloads: (List<DownloadRequest>) -> Unit,
 ) {
+    val colors = CoveColors
     var audioOnly by remember { mutableStateOf(defaultAudioOnly) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(CG.RadiusCard))
-            .background(CG.CardAlpha)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(CG.RadiusCard))
+            .background(colors.cardAlpha)
+            .border(1.dp, colors.borderStandard, RoundedCornerShape(CG.RadiusCard))
             .padding(20.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -671,14 +743,14 @@ private fun CobaltPreviewCard(
                 contentScale = ContentScale.Crop
             )
             Spacer(Modifier.width(12.dp))
-            Text(media.title, color = CG.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic, modifier = Modifier.weight(1f))
+            Text(media.title, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic, maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(CG.SegTrack)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                .background(colors.segTrack)
+                .border(1.dp, colors.borderSubtle, CircleShape)
                 .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -691,13 +763,24 @@ private fun CobaltPreviewCard(
                 .fillMaxWidth()
                 .height(50.dp)
                 .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(CG.Cobalt, CG.CobaltLight, CG.Cobalt)))
+                .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
                 .pressClickEffect {
-                    onStartDownloads(listOf(DownloadRequest(media.title, media.mediaUrl, media.isVideo && !audioOnly, audioOnly, media.thumbnailUrl)))
+                    onStartDownloads(
+                        listOf(
+                            DownloadRequest(
+                                title = media.title,
+                                url = media.mediaUrl,
+                                isVideo = media.isVideo && !audioOnly,
+                                isAudioOnly = audioOnly,
+                                thumbnailUrl = media.thumbnailUrl,
+                                sourceUrl = media.sourceUrl.ifBlank { media.mediaUrl }
+                            )
+                        )
+                    )
                 },
             contentAlignment = Alignment.Center
         ) {
-            Text(stringResource(R.string.btn_download), color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
+            Text(stringResource(R.string.btn_download), color = colors.onAccentPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
         }
     }
 }
@@ -707,18 +790,19 @@ private fun CobaltPreviewCard(
 // ----------------------------------------------------------------------------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CobaltTermsSheet(onDismiss: () -> Unit) {
+internal fun CobaltTermsSheet(onDismiss: () -> Unit) {
+    val colors = CoveColors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = CG.Elevated,
-        contentColor = CG.TextPrimary,
+        containerColor = colors.elevated,
+        contentColor = colors.textPrimary,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 40.dp)) {
-            Text(stringResource(R.string.dialog_terms_title), color = CG.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = CoveArabic)
+            Text(stringResource(R.string.dialog_terms_title), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = CoveArabic)
             Spacer(Modifier.height(12.dp))
             Text(
                 "يُستخدم التطبيق للتنزيل الشخصي فقط. أنت المسؤول عن احترام حقوق النشر وشروط المنصات التي تحمّل منها.",
-                color = CG.TextMuted,
+                color = colors.textSecondary,
                 fontSize = 14.sp,
                 lineHeight = 22.sp,
                 fontFamily = CoveArabic
@@ -726,82 +810,13 @@ private fun CobaltTermsSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Box(
                 modifier = Modifier.fillMaxWidth().height(50.dp)
-                    .clip(CircleShape).background(CG.Cobalt)
+                    .clip(CircleShape).background(colors.accentPrimary)
                     .pressClickEffect(onDismiss),
                 contentAlignment = Alignment.Center
             ) {
-                Text(stringResource(R.string.dialog_terms_close), color = Color.Black, fontWeight = FontWeight.Bold, fontFamily = CoveArabic)
+                Text(stringResource(R.string.dialog_terms_close), color = colors.onAccentPrimary, fontWeight = FontWeight.Bold, fontFamily = CoveArabic)
             }
         }
     }
 }
 
-// ----------------------------------------------------------------------------
-// الدوك العائم (D9)
-// ----------------------------------------------------------------------------
-@Composable
-fun CoveDock(currentTab: ScreenTab, onTabSelected: (ScreenTab) -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .glassSurface(
-                fillColor = Color(0xFF000000),
-                tintAlpha = 0.56f,
-                capsule = true,
-                borderColor = Color.White.copy(alpha = 0.15f),
-                borderWidth = 0.8.dp,
-                rimWidth = GlassMath.EDGE_RIM_WIDTH_DP.dp
-            )
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            DockTab(
-                icon = Icons.Default.Search,
-                label = stringResource(R.string.tab_search),
-                active = currentTab == ScreenTab.DOWNLOAD,
-                onClick = { onTabSelected(ScreenTab.DOWNLOAD) }
-            )
-            DockIcon(
-                icon = Icons.Default.Folder,
-                active = currentTab == ScreenTab.HISTORY,
-                onClick = { onTabSelected(ScreenTab.HISTORY) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun DockTab(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (active) CG.TabActiveBg else Color.Transparent)
-            .border(if (active) 1.dp else 0.dp, if (active) CG.BadgeCheckBorder else Color.Transparent, CircleShape)
-            .pressClickEffect(onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(imageVector = icon, contentDescription = label, tint = if (active) CG.CobaltGlow else CG.TextMuted, modifier = Modifier.size(16.dp))
-        if (active) {
-            Text(label, color = CG.CobaltGlow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
-        }
-    }
-}
-
-@Composable
-private fun DockIcon(icon: ImageVector, active: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (active) CG.TabActiveBg else Color.Transparent)
-            .pressClickEffect(onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = if (active) CG.CobaltGlow else CG.TextMuted, modifier = Modifier.size(16.dp))
-    }
-}

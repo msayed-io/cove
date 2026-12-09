@@ -45,14 +45,23 @@ object DownloadScheduler {
         isVideo: Boolean,
         isAudioOnly: Boolean,
         thumbnailUrl: String?,
-        outputPath: String?
+        outputPath: String?,
+        sourceUrl: String = url
     ) {
+        com.example.data.AppSettingsStore.init(context)
+        val requiredNetwork = if (com.example.data.AppSettingsStore.current.wifiOnlyDownloads) {
+            NetworkType.UNMETERED
+        } else {
+            NetworkType.CONNECTED
+        }
+        val effectiveSourceUrl = sourceUrl.ifBlank { url }
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(
                 workDataOf(
                     DownloadWorker.KEY_DOWNLOAD_ID to downloadId,
                     DownloadWorker.KEY_TITLE to title,
                     DownloadWorker.KEY_URL to url,
+                    DownloadWorker.KEY_SOURCE_URL to effectiveSourceUrl,
                     DownloadWorker.KEY_IS_VIDEO to isVideo,
                     DownloadWorker.KEY_IS_AUDIO_ONLY to isAudioOnly,
                     DownloadWorker.KEY_THUMBNAIL_URL to thumbnailUrl,
@@ -61,7 +70,7 @@ object DownloadScheduler {
             )
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiredNetworkType(requiredNetwork)
                     .build()
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_SECONDS, TimeUnit.SECONDS)

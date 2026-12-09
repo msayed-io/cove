@@ -9,12 +9,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.OmniGetDesignTokens
+import com.example.ui.theme.CoveColors
 
 @Composable
 fun SplashScreen(modifier: Modifier = Modifier) {
+    val colors = CoveColors
     val scale = remember { Animatable(0.85f) }
     val alpha = remember { Animatable(0f) }
 
@@ -27,7 +29,7 @@ fun SplashScreen(modifier: Modifier = Modifier) {
             )
         )
     }
-    
+
     LaunchedEffect(Unit) {
         alpha.animateTo(
             targetValue = 1f,
@@ -41,12 +43,13 @@ fun SplashScreen(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(OmniGetDesignTokens.Surface0),
+            .background(colors.void),
         contentAlignment = Alignment.Center
     ) {
         Image(
             painter = painterResource(id = R.drawable.cove_logo),
             contentDescription = "Cove App Logo",
+            colorFilter = colors.logoTint?.let { ColorFilter.tint(it) },
             modifier = Modifier
                 .size(180.dp)
                 .scale(scale.value)

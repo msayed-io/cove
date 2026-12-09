@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -33,49 +32,69 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // ============================================================================
-// Cove — Cobalt Glass shared primitives (S2)
+// Cove — Adaptive Glass Shared Primitives
 // ============================================================================
 
 enum class GlassMaterial { SUBTLE, REGULAR, STRONG, ACCENT_TINTED }
 
 /**
- * سطح زجاجي Cobalt: تعبئة شبه شفافة متدرجة + حدّ شعري متدرج + لمعان علوي.
- * القيم مطابقة لـ DESIGN_SPEC (الأسطح الزجاجية فوق خلفية ملساء).
+ * سطح زجاجي متكيف:
+ * - في الوضع الداكن: تعبئة داكنة شبه شفافة + حدّ شعري فضي + لمعان علوي.
+ * - في الوضع الفاتح: تعبئة بلورية بيضاء ناعمة + حدّ صخري واضح + لمعان علوي ساطع.
  */
 @Composable
 fun Modifier.glass(
     material: GlassMaterial = GlassMaterial.REGULAR,
     shape: Shape = RoundedCornerShape(CG.RadiusMd)
 ): Modifier {
-    val glassBrush = when (material) {
-        GlassMaterial.SUBTLE -> Brush.verticalGradient(listOf(Color(0x80000000), Color(0x59000000)))
-        GlassMaterial.REGULAR -> Brush.verticalGradient(listOf(Color(0xD9000000), Color(0x99000000)))
-        GlassMaterial.STRONG -> Brush.verticalGradient(listOf(Color(0xF2000000), Color(0xCC000000)))
-        GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x3D3B82F6), Color(0x1F000000)))
+    val colors = CoveColors
+    val isDark = colors.isDark
+    val glassBrush = if (isDark) {
+        when (material) {
+            GlassMaterial.SUBTLE -> Brush.verticalGradient(listOf(Color(0x80000000), Color(0x59000000)))
+            GlassMaterial.REGULAR -> Brush.verticalGradient(listOf(Color(0xD9000000), Color(0x99000000)))
+            GlassMaterial.STRONG -> Brush.verticalGradient(listOf(Color(0xF2000000), Color(0xCC000000)))
+            GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x3D3B82F6), Color(0x1F000000)))
+        }
+    } else {
+        when (material) {
+            GlassMaterial.SUBTLE -> Brush.verticalGradient(listOf(Color(0xB8FFFFFF), Color(0x94F8FAFC)))
+            GlassMaterial.REGULAR -> Brush.verticalGradient(listOf(Color(0xEBFFFFFF), Color(0xD4F8FAFC)))
+            GlassMaterial.STRONG -> Brush.verticalGradient(listOf(Color(0xFAFFFFFF), Color(0xEDF1F5F9)))
+            GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x262563EB), Color(0x14FFFFFF)))
+        }
     }
-    val borderBrush = when (material) {
-        GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x6660A5FA), Color(0x1F3B82F6)))
-        else -> Brush.verticalGradient(listOf(Color(0x3DFFFFFF), Color(0x0AFFFFFF)))
+    val borderBrush = if (isDark) {
+        when (material) {
+            GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x6660A5FA), Color(0x1F3B82F6)))
+            else -> Brush.verticalGradient(listOf(Color(0x3DFFFFFF), Color(0x0AFFFFFF)))
+        }
+    } else {
+        when (material) {
+            GlassMaterial.ACCENT_TINTED -> Brush.verticalGradient(listOf(Color(0x552563EB), Color(0x1F2563EB)))
+            else -> Brush.verticalGradient(listOf(Color(0x290F172A), Color(0x140F172A)))
+        }
     }
+    val borderWidth = if (isDark) 0.5.dp else 0.75.dp
+    val topBevelColor = colors.glassTopBevel
+
     return this
         .clip(shape)
         .background(glassBrush)
-        .border(0.5.dp, borderBrush, shape)
+        .border(borderWidth, borderBrush, shape)
         .drawWithContent {
             drawContent()
-            // Specular upper edge highlight (light catching the top bevel)
             val sw = 1.dp.toPx()
             drawLine(
-                color = Color.White.copy(alpha = 0.12f),
+                color = topBevelColor,
                 start = androidx.compose.ui.geometry.Offset(0f, sw / 2),
                 end = androidx.compose.ui.geometry.Offset(size.width, sw / 2),
                 strokeWidth = sw
@@ -83,12 +102,8 @@ fun Modifier.glass(
         }
 }
 
-/**
- * ظل/توهج ملوّن مخصص (بديل عن elevation الرمادي) مطابق لقيم CSS في DESIGN_SPEC.
- * يُرسم خلف المحتوى كطبقات متدرجة تحاكي الـ blur دون قصّ.
- */
 fun Modifier.cobaltShadow(
-    color: Color = Color(0x732563EB), // rgba(37,99,235,0.45)
+    color: Color = Color(0x732563EB),
     offsetY: Float = 12f,
     blur: Float = 30f
 ): Modifier = this.drawBehind {
@@ -105,7 +120,6 @@ fun Modifier.cobaltShadow(
     }
 }
 
-/** أثر ضغط iOS: scale 0.97 بمنحنى cubic-bezier(0.4,0,0.2,1). */
 @Composable
 fun Modifier.pressClickEffect(onClick: () -> Unit): Modifier {
     var isPressed by remember { mutableStateOf(false) }
@@ -130,10 +144,10 @@ fun Modifier.pressClickEffect(onClick: () -> Unit): Modifier {
 @Composable
 fun DoubleBezelCard(
     modifier: Modifier = Modifier,
-    outerColor: Color = Color(0x0AFFFFFF),
-    innerColor: Color = Color.White.copy(alpha = 0.05f),
-    outerBorderColor: Color = Color(0x1AFFFFFF),
-    innerBorderColor: Color = Color(0x12FFFFFF),
+    outerColor: Color = CoveColors.borderSubtle,
+    innerColor: Color = CoveColors.cardAlpha,
+    outerBorderColor: Color = CoveColors.borderStandard,
+    innerBorderColor: Color = CoveColors.borderSubtle,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -159,16 +173,17 @@ fun PremiumButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = CG.CobaltLight,
-    contentColor: Color = Color.White,
+    containerColor: Color = CoveColors.accentPrimary,
+    contentColor: Color = CoveColors.onAccentPrimary,
     icon: ImageVector? = null,
     enabled: Boolean = true
 ) {
+    val colors = CoveColors
     Box(
         modifier = modifier
             .height(50.dp)
             .clip(CircleShape)
-            .background(if (enabled) containerColor else Color.White.copy(alpha = 0.1f))
+            .background(if (enabled) containerColor else colors.surfaceSubtle)
             .then(if (enabled) Modifier.pressClickEffect(onClick) else Modifier)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
@@ -177,12 +192,12 @@ fun PremiumButton(
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-                color = if (enabled) contentColor else CG.TextMuted.copy(alpha = 0.5f)
+                color = if (enabled) contentColor else colors.textMuted
             )
             if (icon != null && enabled) {
                 Spacer(Modifier.width(10.dp))
                 Box(
-                    modifier = Modifier.size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.15f)),
+                    modifier = Modifier.size(26.dp).clip(CircleShape).background(contentColor.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(imageVector = icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(14.dp))
@@ -196,8 +211,8 @@ fun PremiumButton(
 fun PremiumBadge(
     text: String,
     modifier: Modifier = Modifier,
-    containerColor: Color = CG.Cobalt.copy(alpha = 0.15f),
-    contentColor: Color = CG.CobaltGlow
+    containerColor: Color = CoveColors.badgeSoftBg,
+    contentColor: Color = CoveColors.accentGlow
 ) {
     Box(
         modifier = modifier.clip(CircleShape).background(containerColor).padding(horizontal = 12.dp, vertical = 4.dp),

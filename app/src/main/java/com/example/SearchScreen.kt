@@ -12,7 +12,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +48,9 @@ import com.example.ui.theme.*
 fun SearchScreen(
     viewModel: DownloadViewModel,
     searchViewModel: SearchViewModel,
-    playerViewModel: PlayerViewModel = viewModel()
+    playerViewModel: PlayerViewModel = viewModel(),
+    listState: LazyListState = rememberLazyListState(),
+    overlayHeader: Boolean = false
 ) {
     val searchState by searchViewModel.state.collectAsState()
     val resolveState by searchViewModel.resolveState.collectAsState()
@@ -61,6 +65,15 @@ fun SearchScreen(
         searchViewModel.resetResolveState()
     }
 
+    val colors = CoveColors
+    val headerInsetModifier = if (overlayHeader) {
+        Modifier
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(top = 56.dp)
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -70,8 +83,10 @@ fun SearchScreen(
             // Stream resolving top progress bar
             if (resolveState is StreamResolveState.Loading) {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = OmniGetDesignTokens.Accent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(headerInsetModifier),
+                    color = colors.accentPrimary,
                     trackColor = Color.Transparent
                 )
             }
@@ -80,20 +95,39 @@ fun SearchScreen(
             Box(modifier = Modifier.weight(1f)) {
                 when (val state = searchState) {
                     is SearchUiState.Loading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = OmniGetDesignTokens.Accent)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colors.accentPrimary)
                         }
                     }
                     is SearchUiState.Success -> {
                         if (state.results.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(text = "لا توجد نتائج", color = OmniGetDesignTokens.TextSecondary)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(headerInsetModifier),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "لا توجد نتائج", color = colors.textSecondary)
                             }
                         } else {
                             LazyColumn(
+                                state = listState,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp, start = 16.dp, end = 16.dp)
                             ) {
+                                if (overlayHeader) {
+                                    item(key = "search_top_header_spacer") {
+                                        Column {
+                                            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                                            Spacer(Modifier.height(48.dp))
+                                        }
+                                    }
+                                }
                                 items(state.results) { result ->
                                     SearchResultItem(
                                         result = result,
@@ -127,6 +161,7 @@ fun SearchScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(headerInsetModifier)
                                 .verticalScroll(rememberScrollState())
                                 .padding(24.dp),
                             contentAlignment = Alignment.Center
@@ -135,56 +170,52 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .glass(GlassMaterial.STRONG, RoundedCornerShape(24.dp))
-                                    .border(1.dp, OmniGetDesignTokens.Accent.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+                                    .border(1.dp, colors.accentGlow.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
                                     .padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                // Guidance/Light Icon with glow
                                 Box(
                                     modifier = Modifier
                                         .size(64.dp)
                                         .clip(CircleShape)
-                                        .background(OmniGetDesignTokens.Accent.copy(alpha = 0.15f)),
+                                        .background(colors.badgeSoftBg),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Favorite,
                                         contentDescription = null,
-                                        tint = OmniGetDesignTokens.Accent,
+                                        tint = colors.accentGlow,
                                         modifier = Modifier.size(32.dp)
                                     )
                                 }
 
-                                // Blocked Message
                                 Text(
                                     text = state.message,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         lineHeight = 24.sp
                                     ),
-                                    color = OmniGetDesignTokens.TextPrimary,
+                                    color = colors.textPrimary,
                                     textAlign = TextAlign.Center
                                 )
 
-                                // Decorative Divider
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.4f)
                                         .height(2.dp)
                                         .background(
                                             Brush.horizontalGradient(
-                                                listOf(Color.Transparent, OmniGetDesignTokens.Accent.copy(alpha = 0.5f), Color.Transparent)
+                                                listOf(Color.Transparent, colors.accentGlow.copy(alpha = 0.5f), Color.Transparent)
                                             )
                                         )
                                 )
 
-                                // Prophetic Hadith Box
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .glass(GlassMaterial.REGULAR, RoundedCornerShape(16.dp))
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
+                                        .border(0.5.dp, colors.borderStandard, RoundedCornerShape(16.dp))
                                         .padding(16.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -192,9 +223,9 @@ fun SearchScreen(
                                     Text(
                                         text = "تذكير بحديث المصطفى ﷺ:",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = OmniGetDesignTokens.Accent
+                                        color = colors.accentGlow
                                     )
-                                    
+
                                     Text(
                                         text = state.hadith,
                                         style = MaterialTheme.typography.bodyMedium.copy(
@@ -202,12 +233,11 @@ fun SearchScreen(
                                             lineHeight = 22.sp,
                                             fontWeight = FontWeight.Medium
                                         ),
-                                        color = OmniGetDesignTokens.TextPrimary.copy(alpha = 0.9f),
+                                        color = colors.textPrimary.copy(alpha = 0.92f),
                                         textAlign = TextAlign.Center
                                     )
                                 }
 
-                                // Supplication / Prayer Box
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -218,17 +248,17 @@ fun SearchScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Lightbulb,
                                         contentDescription = null,
-                                        tint = OmniGetDesignTokens.Accent.copy(alpha = 0.7f),
+                                        tint = colors.accentGlow.copy(alpha = 0.8f),
                                         modifier = Modifier.size(24.dp)
                                     )
-                                    
+
                                     Text(
                                         text = state.prayer,
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             lineHeight = 18.sp,
                                             fontWeight = FontWeight.Medium
                                         ),
-                                        color = OmniGetDesignTokens.TextSecondary,
+                                        color = colors.textSecondary,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -236,13 +266,23 @@ fun SearchScreen(
                         }
                     }
                     is SearchUiState.Error -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(text = state.message, color = OmniGetDesignTokens.DangerText, textAlign = TextAlign.Center)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = state.message, color = colors.error, textAlign = TextAlign.Center)
                         }
                     }
                     is SearchUiState.Idle -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(text = "ابدأ البحث من الأعلى", color = OmniGetDesignTokens.TextSecondary)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(headerInsetModifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "ابدأ البحث من الأعلى", color = colors.textSecondary)
                         }
                     }
                 }
@@ -279,6 +319,7 @@ fun SearchResultItem(
     onDownloadClick: () -> Unit,
     onPlayClick: () -> Unit
 ) {
+    val colors = CoveColors
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -290,12 +331,11 @@ fun SearchResultItem(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Thumbnail container on the right (1st child in RTL Row)
             Box(
                 modifier = Modifier
                     .size(120.dp, 72.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black)
+                    .background(colors.surfaceSubtle)
             ) {
                 AsyncImage(
                     model = result.thumbnailUrl,
@@ -303,7 +343,7 @@ fun SearchResultItem(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
-                
+
                 if (result.durationSeconds > 0) {
                     val hrs = result.durationSeconds / 3600
                     val mins = (result.durationSeconds % 3600) / 60
@@ -331,7 +371,6 @@ fun SearchResultItem(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            // Text/Details in the middle (2nd child in RTL Row)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -343,32 +382,31 @@ fun SearchResultItem(
                         fontWeight = FontWeight.Medium,
                         lineHeight = 20.sp
                     ),
-                    color = OmniGetDesignTokens.TextPrimary,
+                    color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                
+
                 Spacer(modifier = Modifier.height(4.dp))
-                
+
                 Text(
                     text = result.uploaderName,
                     style = MaterialTheme.typography.labelSmall,
-                    color = OmniGetDesignTokens.TextSecondary
+                    color = colors.textSecondary
                 )
-                
+
                 Spacer(modifier = Modifier.height(4.dp))
-                
+
                 val viewsFormatted = formatViewCount(result.viewCount)
                 Text(
                     text = "مشاهدة $viewsFormatted",
                     style = MaterialTheme.typography.labelSmall,
-                    color = OmniGetDesignTokens.TextSecondary.copy(alpha = 0.7f)
+                    color = colors.textMuted
                 )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Download button on the far left without circle background
             IconButton(
                 onClick = { onDownloadClick() },
                 modifier = Modifier
@@ -378,7 +416,7 @@ fun SearchResultItem(
                 Icon(
                     imageVector = Icons.Rounded.Download,
                     contentDescription = "تحميل",
-                    tint = OmniGetDesignTokens.Accent, // Brand Accent color directly on glass card
+                    tint = colors.accentPrimary,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -425,7 +463,14 @@ fun DownloadOptionsSheetContent(
     onDismiss: () -> Unit,
     onDownloadSelected: (isAudio: Boolean) -> Unit
 ) {
-    var selectedFormat by remember { mutableStateOf("mp4") }
+    val colors = CoveColors
+    val appSettings by com.example.data.AppSettingsStore.settings.collectAsState()
+    var selectedFormat by remember(appSettings.defaultFormat) {
+        mutableStateOf(
+            if (appSettings.defaultFormat == com.example.data.DefaultDownloadFormat.AUDIO) "mp3"
+            else "mp4"
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -434,7 +479,6 @@ fun DownloadOptionsSheetContent(
             .padding(horizontal = 20.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Sheet Header Title
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -444,14 +488,13 @@ fun DownloadOptionsSheetContent(
                 text = "تنزيل الوسائط",
                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = colors.textPrimary,
                 textAlign = TextAlign.End
             )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Media Info Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -460,7 +503,7 @@ fun DownloadOptionsSheetContent(
                 modifier = Modifier
                     .size(80.dp, 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.05f))
+                    .background(colors.surfaceSubtle)
             ) {
                 AsyncImage(
                     model = info.thumbnailUrl,
@@ -476,7 +519,7 @@ fun DownloadOptionsSheetContent(
                 Text(
                     text = info.title,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White,
+                    color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -484,20 +527,19 @@ fun DownloadOptionsSheetContent(
                 Text(
                     text = info.uploader,
                     style = MaterialTheme.typography.labelSmall,
-                    color = OmniGetDesignTokens.TextSecondary
+                    color = colors.textSecondary
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
-        HorizontalDivider(color = Color(0x14FFFFFF))
+        HorizontalDivider(color = colors.divider)
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Audio Section Title
         Text(
             text = "مقطع صوتي",
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-            color = OmniGetDesignTokens.TextSecondary,
+            color = colors.textSecondary,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
@@ -505,7 +547,7 @@ fun DownloadOptionsSheetContent(
         )
 
         SearchFormatRow(
-            title = "MP3 كلاسيكي",
+            title = "صوت M4A",
             isSelected = selectedFormat == "mp3",
             icon = Icons.Rounded.MusicNote,
             onClick = { selectedFormat = "mp3" }
@@ -513,11 +555,10 @@ fun DownloadOptionsSheetContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Video Section Title
         Text(
             text = "فيديو",
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-            color = OmniGetDesignTokens.TextSecondary,
+            color = colors.textSecondary,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
@@ -533,7 +574,6 @@ fun DownloadOptionsSheetContent(
 
         Spacer(modifier = Modifier.height(28.dp))
 
-        // Solid, high-contrast download button — the label is always readable.
         Button(
             onClick = {
                 val isAudioOnly = selectedFormat == "mp3"
@@ -544,8 +584,8 @@ fun DownloadOptionsSheetContent(
                 .height(52.dp),
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
-                containerColor = CG.Platinum,
-                contentColor = CG.Void
+                containerColor = colors.accentPrimary,
+                contentColor = colors.onAccentPrimary
             ),
             contentPadding = PaddingValues()
         ) {
@@ -555,7 +595,7 @@ fun DownloadOptionsSheetContent(
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 ),
-                color = CG.Void
+                color = colors.onAccentPrimary
             )
         }
 
@@ -563,12 +603,6 @@ fun DownloadOptionsSheetContent(
     }
 }
 
-/**
- * The app's standard download options bottom sheet.
- *
- * Every entry point (search results, the player, …) shows this exact component, so the sheet
- * always slides in with a scrim and a drag handle instead of the old hand-rolled overlay.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CoveDownloadOptionsSheet(
@@ -576,14 +610,16 @@ fun CoveDownloadOptionsSheet(
     onDismiss: () -> Unit,
     onDownloadSelected: (isAudio: Boolean) -> Unit
 ) {
+    val colors = CoveColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = OmniGetDesignTokens.Surface1,
+        containerColor = colors.elevated,
+        contentColor = colors.textPrimary,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         dragHandle = {
-            BottomSheetDefaults.DragHandle(color = OmniGetDesignTokens.TextMuted.copy(alpha = 0.5f))
+            BottomSheetDefaults.DragHandle(color = colors.textMuted.copy(alpha = 0.5f))
         }
     ) {
         DownloadOptionsSheetContent(
@@ -594,7 +630,6 @@ fun CoveDownloadOptionsSheet(
     }
 }
 
-/** "1M" / "12K" / "840" — shared by the result cards and the player meta line. */
 private fun formatViewCount(count: Long): String = when {
     count > 1_000_000 -> "${count / 1_000_000}M"
     count > 1_000 -> "${count / 1_000}K"
@@ -608,15 +643,16 @@ fun SearchFormatRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit
 ) {
+    val colors = CoveColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
             .clip(CircleShape)
-            .background(if (isSelected) OmniGetDesignTokens.Surface2 else Color.Transparent)
+            .background(if (isSelected) colors.surfaceSubtle else Color.Transparent)
             .border(
                 width = 1.dp,
-                color = if (isSelected) OmniGetDesignTokens.Accent else Color(0x12FFFFFF),
+                color = if (isSelected) colors.accentPrimary else colors.borderStandard,
                 shape = CircleShape
             )
             .clickable(onClick = onClick)
@@ -624,12 +660,11 @@ fun SearchFormatRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Radio selection indicator on the far left
         Box(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
-                .border(1.5.dp, if (isSelected) OmniGetDesignTokens.Accent else OmniGetDesignTokens.TextMuted, CircleShape),
+                .border(1.5.dp, if (isSelected) colors.accentPrimary else colors.textMuted, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (isSelected) {
@@ -637,25 +672,24 @@ fun SearchFormatRow(
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(OmniGetDesignTokens.Accent)
+                        .background(colors.accentPrimary)
                 )
             }
         }
 
-        // Title and icon on the far right
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isSelected) OmniGetDesignTokens.TextPrimary else OmniGetDesignTokens.TextSecondary
+                    color = if (isSelected) colors.textPrimary else colors.textSecondary
                 )
             )
             Spacer(modifier = Modifier.width(12.dp))
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (isSelected) OmniGetDesignTokens.Accent else OmniGetDesignTokens.TextSecondary,
+                tint = if (isSelected) colors.accentPrimary else colors.textSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }

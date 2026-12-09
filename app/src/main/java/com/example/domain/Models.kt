@@ -27,7 +27,9 @@ data class ScrapedMedia(
     val isVideo: Boolean,
     val thumbnailUrl: String,
     val sourceUrl: String,
-    val items: List<ScrapedItem>
+    val items: List<ScrapedItem>,
+    /** Text screened by ContentFilter. Differs from [title] only when the title is a caption. */
+    val filterTitle: String = title
 )
 
 data class ScrapedItem(

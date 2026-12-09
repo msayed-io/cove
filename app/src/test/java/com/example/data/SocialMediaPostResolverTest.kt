@@ -189,6 +189,43 @@ class SocialMediaPostResolverTest {
         assertNull(SocialMediaPostResolver.resolveThreadsPage(html, "VideoWithoutFile"))
     }
 
+    @Test
+    fun postCaptionIsReturnedOnEveryCarouselItem() {
+        val html = pageScript(
+            """
+            {"items": [{
+              "code": "CaptionPost", "media_type": 8,
+              "caption": {"text": "سطر أول\nسطر ثان"},
+              "carousel_media": [
+                {"media_type": 1, "image_versions2": {"candidates": [{"url": "https://cdn.example/1.jpg"}]}},
+                {"media_type": 1, "image_versions2": {"candidates": [{"url": "https://cdn.example/2.jpg"}]}}
+              ]
+            }]}
+            """.trimIndent()
+        )
+
+        val result = SocialMediaPostResolver.resolveInstagramPage(html, "CaptionPost")
+
+        assertEquals(listOf("سطر أول\nسطر ثان", "سطر أول\nسطر ثان"), result?.map { it.caption })
+    }
+
+    @Test
+    fun postWithoutCaptionStillResolves() {
+        val html = pageScript(
+            """
+            {"items": [{
+              "code": "NoCaption", "media_type": 1, "caption": null,
+              "image_versions2": {"candidates": [{"url": "https://cdn.example/1.jpg"}]}
+            }]}
+            """.trimIndent()
+        )
+
+        val result = SocialMediaPostResolver.resolveInstagramPage(html, "NoCaption")?.single()
+
+        assertEquals("https://cdn.example/1.jpg", result?.url)
+        assertNull(result?.caption)
+    }
+
     private fun pageScript(json: String): String =
         "<html><script type=\"application/json\">$json</script></html>"
 }
