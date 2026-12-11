@@ -171,11 +171,19 @@ fun MiniPlayer(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { if (isPlaying) player?.pause() else player?.play() }) {
-                Icon(imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.accentGlow)
+            IconButton(onClick = { if (isPlaying) viewModel.pauseAndSave() else player?.play() }) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                    tint = colors.accentGlow
+                )
             }
-            IconButton(onClick = { player?.stop(); player?.clearMediaItems() }) {
-                Icon(imageVector = Icons.Rounded.Close, contentDescription = null, tint = colors.textMuted)
+            IconButton(onClick = { viewModel.stopPlaybackAndSave() }) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "إغلاق المشغل",
+                    tint = colors.textMuted
+                )
             }
         }
     }
@@ -198,6 +206,7 @@ fun FullPlayerScreen(
     val currentIndex by viewModel.currentIndex.collectAsState()
     val durationMs by viewModel.playbackDuration.collectAsState()
     val progress by viewModel.playbackProgress.collectAsState()
+    val resumedBanner by viewModel.resumedBanner.collectAsState()
     val colors = CoveColors
     val isDarkTheme = colors.isDark
     val context = LocalContext.current
@@ -255,6 +264,7 @@ fun FullPlayerScreen(
     var showDownloadSheet by remember { mutableStateOf(false) }
 
     val closePlayer = {
+        viewModel.persistCurrentPosition()
         activity?.window?.let { window ->
             WindowInsetsControllerCompat(window, window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
@@ -437,7 +447,7 @@ fun FullPlayerScreen(
                                 isPlaying = isPlaying,
                                 progress = progress,
                                 player = player,
-                                onPlayPause = { if (isPlaying) player?.pause() else player?.play() },
+                                onPlayPause = { if (isPlaying) viewModel.pauseAndSave() else player?.play() },
                                 onSeek = { fraction ->
                                     if (durationMs > 0L) viewModel.seekTo((durationMs * fraction).toLong())
                                 },
@@ -446,6 +456,20 @@ fun FullPlayerScreen(
                         }
                     }
                 }
+
+                val activeStageBanner = resumedBanner?.takeIf { banner ->
+                    val activeId = currentMediaItem?.mediaId
+                    activeId.isNullOrBlank() || activeId == banner.mediaKey
+                }
+                AutoResumePill(
+                    banner = activeStageBanner,
+                    testTagPrefix = "player",
+                    onRestart = { viewModel.restartFromBeginning() },
+                    onDismiss = { viewModel.dismissResumedBanner() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (controlsVisible) 58.dp else 14.dp)
+                )
 
                 if (isLandscape) {
                     Box(
@@ -618,17 +642,32 @@ fun FullPlayerScreen(
                             icon = Icons.Rounded.Share,
                             description = "مشاركة المقطع",
                             onClick = {
-                                val source = currentQueueItem?.id.orEmpty()
-                                val shareUrl = if (source.startsWith("http", ignoreCase = true)) {
-                                    source
+                                val queueItem = currentQueueItem
+                                if (queueItem?.isLocal == true) {
+                                    shareLocalFilePath(
+                                        context = context,
+                                        pathOrUri = queueItem.url.ifBlank { queueItem.id },
+                                        title = currentTitle
+                                    )
                                 } else {
-                                    "https://www.youtube.com/watch?v=$source"
+                                    val source = queueItem?.id.orEmpty()
+                                    val shareUrl = when {
+                                        source.startsWith("http", ignoreCase = true) -> source
+                                        source.isNotBlank() -> "https://www.youtube.com/watch?v=$source"
+                                        else -> queueItem?.url.orEmpty()
+                                    }
+                                    if (shareUrl.isNotBlank()) {
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "مشاركة الرابط"))
+                                        }.onFailure {
+                                            Toast.makeText(context, "تعذر فتح قائمة المشاركة", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 }
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, shareUrl)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "مشاركة الرابط"))
                             },
                             fillColor = if (colors.isDark) Color(0xFF000000) else colors.elevated,
                             washAlpha = if (colors.isDark) 0.68f else 0.95f,

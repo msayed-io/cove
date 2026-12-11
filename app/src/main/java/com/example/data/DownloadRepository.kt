@@ -40,6 +40,9 @@ class DownloadRepository {
     /** Downloads the user cancelled explicitly (never reported as failures). */
     private val cancelledByUser = ConcurrentHashMap.newKeySet<Long>()
 
+    /** Downloads the user paused: their bytes are kept and nothing is retried automatically. */
+    private val pausedByUser = ConcurrentHashMap.newKeySet<Long>()
+
     /** Guards the copy-on-write updates of [downloadsFlow] against parallel workers. */
     private val flowLock = Any()
 
@@ -47,12 +50,15 @@ class DownloadRepository {
     private val reservedAudioPaths = ConcurrentHashMap.newKeySet<String>()
 
     private companion object {
+        const val PAUSED_STATUS = "متوقف مؤقتاً"
+        private const val STALE_PART_MILLIS = 3 * 24 * 60 * 60 * 1000L
         /** Matches the live speed reported by yt-dlp, e.g. "at 2.35MiB/s". */
         private val SPEED_PATTERN = Pattern.compile("""at\s+([\d.]+)\s*([KMGT]?)i?B/s""", Pattern.CASE_INSENSITIVE)
     }
 
     init {
         scanDownloadedFiles()
+        restorePausedDownloads()
     }
 
     fun getCoveBaseDir(context: android.content.Context? = null): File {
@@ -101,6 +107,8 @@ class DownloadRepository {
                 isDownloading || isFailed
             }
             val activePaths = activeItems.mapNotNull { it.localUri }.toSet()
+            // Final files of downloads that are still running or paused: their working files stay.
+            val pendingTargets = PendingDownloadStore.all().mapNotNull { it.outputPath?.let(::File) }
 
             val items = mutableListOf<DownloadItem>()
             val subFolders = listOf("Cove Video", "Cove Audio", "Cove Image")
@@ -124,6 +132,11 @@ class DownloadRepository {
                 for (subFolderName in subFolders) {
                     val folder = File(baseDir, subFolderName)
                     if (folder.exists() && folder.isDirectory) {
+                        // Earlier versions saved the full-size image a second time as a companion
+                        // "thumbnail"; a byte-identical copy is removed before the scan.
+                        if (subFolderName == "Cove Image") {
+                            folder.listFiles()?.forEach { if (it.name.endsWith(".thumb.jpg")) removeDuplicateCompanion(it) }
+                        }
                         val files = folder.listFiles() ?: continue
                         for (file in files) {
                             if (file.isFile && file.length() > 0 && !scannedPaths.contains(file.absolutePath)) {
@@ -131,6 +144,14 @@ class DownloadRepository {
 
                                 // Companion thumbnails and in-progress atomic replacement files are not media items.
                                 if (file.name.endsWith(".thumb.jpg") || file.name.startsWith(".cove-cover-")) continue
+                                // Unfinished downloads are never listed as files. Orphans are cleared after days.
+                                if (PartFiles.isWorkFile(file.name)) {
+                                    if (System.currentTimeMillis() - file.lastModified() > STALE_PART_MILLIS &&
+                                        !PartFiles.belongsToAny(file, pendingTargets)
+                                    ) file.delete()
+                                    continue
+                                }
+                                if (PartFiles.isForeignPartial(file.name)) continue
                                 if (file.name.startsWith(AudioPipeline.STAGING_PREFIX)) {
                                     // Leftovers of an abandoned audio download are cleared after a day.
                                     if (System.currentTimeMillis() - file.lastModified() > 24 * 60 * 60 * 1000L) file.delete()
@@ -435,33 +456,70 @@ class DownloadRepository {
 
     private fun isYouTubeUrl(url: String): Boolean {
         val lower = url.lowercase()
-        return lower.contains("youtube.com") || lower.contains("youtu.be")
+        return lower.contains("youtube.com") || lower.contains("youtu.be") || lower.contains("youtube-nocookie.com")
+    }
+
+    private fun isDirectImageUrl(url: String): Boolean {
+        val lower = url.lowercase().trim()
+        val cleanUrl = lower.substringBefore("?").substringBefore("#")
+        if (cleanUrl.endsWith(".jpg") || cleanUrl.endsWith(".jpeg") ||
+            cleanUrl.endsWith(".png") || cleanUrl.endsWith(".webp") ||
+            cleanUrl.endsWith(".gif")
+        ) {
+            return true
+        }
+        val query = lower.substringAfter("?", "")
+        return lower.contains(".jpg?") || lower.contains(".jpeg?") ||
+            lower.contains(".png?") || lower.contains(".webp?") ||
+            lower.contains(".gif?") ||
+            Regex("(?:^|&)format=(?:jpg|jpeg|png|webp|gif)(?:&|$)").containsMatchIn(query)
     }
 
     private fun isDirectFileUrl(url: String): Boolean {
+        if (isDirectImageUrl(url)) return true
         val cleanUrl = url.lowercase().substringBefore("?").substringBefore("#")
-        return cleanUrl.endsWith(".jpg") || cleanUrl.endsWith(".jpeg") ||
-               cleanUrl.endsWith(".png") || cleanUrl.endsWith(".webp") ||
-               cleanUrl.endsWith(".gif") || cleanUrl.endsWith(".mp4") ||
-               cleanUrl.endsWith(".webm") || cleanUrl.endsWith(".mkv") ||
-               cleanUrl.endsWith(".mov") || cleanUrl.endsWith(".m4a") ||
-               cleanUrl.endsWith(".mp3") ||
-               url.contains(".jpg?") || url.contains(".jpeg?") ||
-               url.contains(".png?") || url.contains(".webp?") ||
-               url.contains(".mp4?") || url.contains(".m4a?") || url.contains(".mp3?")
+        return cleanUrl.endsWith(".mp4") || cleanUrl.endsWith(".webm") ||
+               cleanUrl.endsWith(".mkv") || cleanUrl.endsWith(".mov") ||
+               cleanUrl.endsWith(".m4a") || cleanUrl.endsWith(".mp3") ||
+               url.contains(".mp4?", ignoreCase = true) ||
+               url.contains(".m4a?", ignoreCase = true) ||
+               url.contains(".mp3?", ignoreCase = true)
     }
 
-    private fun extractYouTubeVideoId(url: String): String? {
+    internal fun extractYouTubeVideoId(url: String): String? {
         val clean = url.trim()
-        if (!clean.contains("youtube.com") && !clean.contains("youtu.be")) return null
+        if (!isYouTubeUrl(clean)) return null
+        val lower = clean.lowercase()
         return try {
-            when {
-                clean.contains("youtu.be/") -> clean.substringAfter("youtu.be/").substringBefore("?").substringBefore("&").substringBefore("#")
-                clean.contains("/shorts/") -> clean.substringAfter("/shorts/").substringBefore("?").substringBefore("&").substringBefore("#")
-                clean.contains("/embed/") -> clean.substringAfter("/embed/").substringBefore("?").substringBefore("&").substringBefore("#")
-                clean.contains("v=") -> clean.substringAfter("v=").substringBefore("&").substringBefore("?").substringBefore("#")
-                else -> null
+            val rawId = when {
+                lower.contains("youtu.be/") -> {
+                    val idx = lower.indexOf("youtu.be/") + "youtu.be/".length
+                    clean.substring(idx)
+                }
+                lower.contains("/shorts/") -> {
+                    val idx = lower.indexOf("/shorts/") + "/shorts/".length
+                    clean.substring(idx)
+                }
+                lower.contains("/live/") -> {
+                    val idx = lower.indexOf("/live/") + "/live/".length
+                    clean.substring(idx)
+                }
+                lower.contains("/embed/") -> {
+                    val idx = lower.indexOf("/embed/") + "/embed/".length
+                    clean.substring(idx)
+                }
+                lower.contains("/v/") -> {
+                    val idx = lower.indexOf("/v/") + "/v/".length
+                    clean.substring(idx)
+                }
+                lower.contains("v=") -> {
+                    val idx = lower.indexOf("v=") + "v=".length
+                    clean.substring(idx)
+                }
+                else -> return null
             }
+            rawId.substringBefore("?").substringBefore("&").substringBefore("#").substringBefore("/").trim()
+                .takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
             null
         }
@@ -821,6 +879,25 @@ class DownloadRepository {
             sourceUrl = effectiveSourceUrl
         )
 
+        if (isCancelledByUser(downloadId)) {
+            return item
+        }
+
+        // Kept until the download ends, so a paused download can be started again later.
+        PendingDownloadStore.save(
+            PendingDownload(
+                id = downloadId,
+                title = title,
+                url = url,
+                isVideo = isVideo,
+                isAudioOnly = isAudioOnly,
+                thumbnailUrl = thumbnailUrl,
+                outputPath = item.localUri,
+                sourceUrl = effectiveSourceUrl
+            ),
+            context
+        )
+
         synchronized(flowLock) {
             downloadsFlow.value.firstOrNull { it.id == downloadId }?.let { return it }
 
@@ -832,6 +909,51 @@ class DownloadRepository {
             downloadsFlow.value = currentList
         }
         return item
+    }
+
+    /** An image saved a second time as `<name>.thumb.jpg` is deleted; anything different is kept. */
+    private fun removeDuplicateCompanion(companion: File) {
+        try {
+            val stem = companion.name.removeSuffix(".thumb.jpg")
+            val original = listOf("jpg", "jpeg", "png", "webp")
+                .map { File(companion.parentFile, "$stem.$it") }
+                .firstOrNull { it.isFile && it.length() == companion.length() }
+            if (original != null) companion.delete()
+        } catch (t: Throwable) {
+            Log.w("DownloadRepository", "Could not check companion ${companion.name}", t)
+        }
+    }
+
+    /** Shows the downloads that were paused before the app was closed. */
+    private fun restorePausedDownloads() {
+        try {
+            val restored = PendingDownloadStore.all().filter { it.paused }
+                .filter { pending -> downloadsFlow.value.none { it.id == pending.id } }
+                .mapNotNull { pending ->
+                    val path = pending.outputPath ?: return@mapNotNull null
+                    val target = File(path)
+                    val bytes = PartFiles.bytes(target)
+                    val total = PartFiles.readResumeInfo(PartFiles.workFile(target))?.totalBytes ?: -1L
+                    DownloadItem(
+                        id = pending.id,
+                        title = if (pending.isAudioOnly) "${pending.title} (صوت)" else pending.title,
+                        mediaUrl = pending.sourceUrl,
+                        isVideo = pending.isVideo && !pending.isAudioOnly,
+                        statusText = PAUSED_STATUS,
+                        progress = if (total > 0L) (bytes.toFloat() / total).coerceIn(0f, 0.99f) else 0f,
+                        localUri = path,
+                        thumbnailUrl = pending.thumbnailUrl,
+                        bytesDownloaded = bytes,
+                        totalBytes = total,
+                        isPaused = true
+                    )
+                }
+            if (restored.isNotEmpty()) {
+                synchronized(flowLock) { downloadsFlow.value = restored + downloadsFlow.value }
+            }
+        } catch (t: Throwable) {
+            Log.w("DownloadRepository", "Failed to restore paused downloads", t)
+        }
     }
 
     /** Builds the download entry (shared by the UI pre-registration and the engine itself). */
@@ -864,9 +986,9 @@ class DownloadRepository {
                 }
             } else {
                 val extension = if (isVideo) "mp4" else "jpg"
-                // Instagram titles are captions (long, multi-line), so they have their own rules.
-                val sanitizedTitle = if (InstagramTitle.isInstagramSource(sourceUrl)) {
-                    InstagramTitle.fileStem(title)
+                // Instagram and Threads titles are captions (long, multi-line), so they have their own rules.
+                val sanitizedTitle = if (InstagramTitle.isCaptionNamedSource(sourceUrl)) {
+                    InstagramTitle.fileStem(title, sourceUrl)
                 } else {
                     title.take(30).replace(Regex("[^\\w\\s\\u0600-\\u06FF]"), "").trim()
                 }
@@ -907,6 +1029,66 @@ class DownloadRepository {
         cancelledByUser.add(id)
     }
 
+    fun isPausedByUser(id: Long): Boolean = pausedByUser.contains(id)
+
+    /**
+     * Pauses a running download: the network side stops, the bytes already downloaded stay in the
+     * hidden working file. The caller also cancels the WorkManager job so nothing retries.
+     */
+    fun pauseDownload(id: Long) {
+        pausedByUser.add(id)
+        PendingDownloadStore.setPaused(id, true)
+        stopActiveNetworkTask(id)
+        updateItem(id) { it.copy(isPaused = true, statusText = PAUSED_STATUS, speedBytesPerSec = -1L, etaSeconds = -1L) }
+    }
+
+    /** Marks a paused download as running again and returns what is needed to schedule it. */
+    fun prepareResume(id: Long): PendingDownload? {
+        val pending = PendingDownloadStore.get(id) ?: return null
+        pausedByUser.remove(id)
+        cancelledByUser.remove(id)
+        PendingDownloadStore.setPaused(id, false)
+        updateItem(id) { it.copy(isPaused = false, statusText = "جاري الاستئناف...") }
+        return pending
+    }
+
+    /**
+     * Throws away everything an unfinished download wrote. Called when the user cancels (the work
+     * may not be running at that moment) and when a download fails for good. Never touches a
+     * finished file.
+     */
+    fun discardPartial(id: Long) {
+        val path = downloadsFlow.value.firstOrNull { it.id == id }?.localUri
+            ?: PendingDownloadStore.get(id)?.outputPath
+        PendingDownloadStore.remove(id)
+        val target = path?.let(::File) ?: return
+        PartFiles.discard(target)
+        target.parentFile?.let { AudioPipeline.deleteStaging(it, id) }
+        reservedAudioPaths.remove(target.absolutePath)
+    }
+
+    /**
+     * Cancels a download and immediately removes its card from [downloadsFlow], along with any
+     * partial working files and pending metadata, so cancelled downloads disappear right away.
+     */
+    fun cancelAndRemoveDownload(id: Long) {
+        cancelledByUser.add(id)
+        pausedByUser.remove(id)
+        stopActiveNetworkTask(id)
+        val path = downloadsFlow.value.firstOrNull { it.id == id }?.localUri
+            ?: PendingDownloadStore.get(id)?.outputPath
+        discardPartial(id)
+        if (!path.isNullOrBlank()) {
+            DownloadMetadataStore.remove(path)
+        }
+        synchronized(flowLock) {
+            val currentList = downloadsFlow.value.toMutableList()
+            if (currentList.removeAll { it.id == id }) {
+                downloadsFlow.value = currentList
+            }
+        }
+    }
+
     fun isCancelledByUser(id: Long): Boolean = cancelledByUser.contains(id)
 
     /**
@@ -943,6 +1125,9 @@ class DownloadRepository {
         sourceUrl: String = url,
         onTelemetry: (suspend (DownloadTelemetry) -> Unit)? = null
     ): DownloadItem = withContext(Dispatchers.IO) {
+        if (taskId != null && isCancelledByUser(taskId)) {
+            throw kotlinx.coroutines.CancellationException("Download $taskId cancelled by user")
+        }
         val effectiveSourceUrl = sourceUrl.ifBlank { url }
         // Reuse the entry registered by the UI/worker, otherwise create one exactly
         // like before (same naming, same folders, same ordering).
@@ -979,7 +1164,8 @@ class DownloadRepository {
 
         // A brand new attempt clears any previous cancellation flag.
         cancelledByUser.remove(downloadId)
-        updateItem(downloadId) { it.copy(statusText = "جاري التحضير...") }
+        pausedByUser.remove(downloadId)
+        updateItem(downloadId) { it.copy(statusText = "جاري التحضير...", isPaused = false) }
 
         try {
             if (isAudioOnly) {
@@ -999,11 +1185,14 @@ class DownloadRepository {
                     }
                 }
 
+                // Everything is written to a hidden working file and only takes its final name once
+                // complete: a cancelled, failed or interrupted download is never listed as a file.
+                val workFile = PartFiles.workFile(outputFile)
                 if (isResolvedDirect) {
                     downloadDirectStream(
                         downloadId = downloadId,
                         targetUrl = targetUrl,
-                        outputFile = outputFile,
+                        outputFile = workFile,
                         isVideo = isVideo,
                         isAudioOnly = isAudioOnly,
                         onTelemetry = onTelemetry
@@ -1014,17 +1203,19 @@ class DownloadRepository {
                         downloadId = downloadId,
                         targetUrl = targetUrl,
                         originalUrl = url,
-                        outputFile = outputFile,
+                        outputFile = workFile,
                         isVideo = isVideo,
                         isAudioOnly = isAudioOnly,
                         onTelemetry = onTelemetry
                     )
                 }
+                PartFiles.promote(workFile, outputFile)
             }
 
-            // Companion thumbnails are for video and photos only: audio carries its cover inside.
+            // Companion thumbnails are for videos only: audio carries its cover inside, and a photo
+            // is its own thumbnail (saving it again would leave a second identical image).
             AppSettingsStore.init(context)
-            if (AppSettingsStore.current.saveCompanionThumbnails && !isAudioOnly && !thumbnailUrl.isNullOrEmpty() && outputFile.exists()) {
+            if (AppSettingsStore.current.saveCompanionThumbnails && !isAudioOnly && isVideo && !thumbnailUrl.isNullOrEmpty() && outputFile.exists()) {
                 try {
                     val companionThumb = File(outputFile.parentFile, outputFile.name.substringBeforeLast(".") + ".thumb.jpg")
                     if (!companionThumb.exists()) {
@@ -1050,13 +1241,14 @@ class DownloadRepository {
             // Complete
             val finalThumb = if (isAudioOnly) {
                 thumbnailUrl?.takeIf { it.isNotBlank() }
+            } else if (!isVideo) {
+                outputFile.absolutePath
             } else if (!thumbnailUrl.isNullOrEmpty()) {
                 val companionThumb = File(outputFile.parentFile, outputFile.name.substringBeforeLast(".") + ".thumb.jpg")
                 if (companionThumb.exists()) companionThumb.absolutePath else thumbnailUrl
-            } else if (!isVideo && !isAudioOnly) {
-                outputFile.absolutePath
             } else null
 
+            PendingDownloadStore.remove(downloadId, context)
             val finalBytes = if (outputFile.exists()) outputFile.length() else -1L
             val completedAt = System.currentTimeMillis()
             val persistedSourceUrl = effectiveSourceUrl.ifBlank { newItem.mediaUrl }.ifBlank { url }
@@ -1104,23 +1296,26 @@ class DownloadRepository {
             return@withContext newItem.copy(thumbnailUrl = finalThumb)
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Cooperative cancellation — never reported as a failure.
-            if (isAudioOnly && isCancelledByUser(downloadId)) {
-                outputFile.parentFile?.let { AudioPipeline.deleteStaging(it, downloadId) }
-            }
+            // A user cancel discards the partial data; a pause or a system stop keeps it for the resume.
+            if (isCancelledByUser(downloadId)) discardPartial(downloadId)
             throw e
         } catch (e: Exception) {
             Log.e("DownloadRepository", "Download failed for $url", e)
 
             val cancelled = isCancelledByUser(downloadId)
-            val message = if (cancelled) "تم إلغاء التنزيل" else "فشل التحميل: ${e.message}"
-            // Audio working files are kept only while a retry can still resume them.
-            if (isAudioOnly && (cancelled || !isRetryable(e))) {
-                outputFile.parentFile?.let { AudioPipeline.deleteStaging(it, downloadId) }
+            val paused = isPausedByUser(downloadId)
+            val message = when {
+                cancelled -> "تم إلغاء التنزيل"
+                paused -> PAUSED_STATUS
+                else -> "فشل التحميل: ${e.message}"
             }
+            // Working files are kept only while the download can still continue (a pause, or a
+            // failure that is retried); otherwise nothing of it may stay on the device.
+            if (cancelled || (!paused && !isRetryable(e))) discardPartial(downloadId)
             updateItem(downloadId) { it.copy(statusText = message) }
 
             throw DownloadException(
-                retryable = !cancelled && isRetryable(e),
+                retryable = !cancelled && !paused && isRetryable(e),
                 message = message
             )
         }
@@ -1290,12 +1485,18 @@ class DownloadRepository {
     ) {
         val client = com.example.api.NetworkModule.okHttpClient
         var existingBytes = if (outputFile.exists()) outputFile.length() else 0L
+        // What the first request learned about the file; used to refuse resuming into a different one.
+        // Only the hidden work files of [PartFiles] carry it; audio keeps its own staging files.
+        val tracksResume = PartFiles.isWorkFile(outputFile.name)
+        val savedInfo = if (tracksResume && existingBytes > 0L) PartFiles.readResumeInfo(outputFile) else null
 
         val requestBuilder = okhttp3.Request.Builder()
             .url(targetUrl)
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
         if (existingBytes > 0L) {
             requestBuilder.header("Range", "bytes=$existingBytes-")
+            // The server answers 200 with the whole file when the file is no longer the same one.
+            savedInfo?.validator?.let { requestBuilder.header("If-Range", it) }
         }
 
         val call = client.newCall(requestBuilder.build())
@@ -1307,8 +1508,14 @@ class DownloadRepository {
             call.execute().use { response ->
                 if (response.code == 416 && existingBytes > 0L) {
                     // The server refused our resume offset (the file changed server-side).
-                    outputFile.delete()
+                    PartFiles.deleteWork(outputFile)
                     throw DownloadException(true, "فشل الاتصال بالخادم: رمز الخطأ 416")
+                }
+
+                if (existingBytes > 0L && (response.code == 401 || response.code == 403 || response.code == 410)) {
+                    // The signed link expired while the download was paused.
+                    PartFiles.deleteWork(outputFile)
+                    throw DownloadException(false, "انتهت صلاحية رابط التنزيل. أعد التنزيل من البداية")
                 }
 
                 if (!response.isSuccessful) {
@@ -1324,13 +1531,30 @@ class DownloadRepository {
                 }
 
                 val isResuming = response.code == 206 && existingBytes > 0L
-                if (!isResuming) {
+                if (isResuming) {
+                    val serverTotal = response.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()
+                    if (savedInfo != null && serverTotal != null && serverTotal != savedInfo.totalBytes) {
+                        // A different file than the one the partial data belongs to.
+                        PartFiles.deleteWork(outputFile)
+                        throw DownloadException(true, "تغيّر الملف على الخادم، سيُعاد التنزيل من البداية")
+                    }
+                } else {
                     // The server ignored our Range header → restart instead of corrupting the file.
                     existingBytes = 0L
                 }
 
                 val contentLength = body.contentLength()
                 val totalBytes = if (contentLength > 0L) existingBytes + contentLength else -1L
+                if (tracksResume && !isResuming && totalBytes > 0L) {
+                    try {
+                        PartFiles.saveResumeInfo(
+                            outputFile,
+                            PartFiles.ResumeInfo(totalBytes, response.header("ETag") ?: response.header("Last-Modified"))
+                        )
+                    } catch (t: Throwable) {
+                        Log.w("DownloadRepository", "Could not store resume information", t)
+                    }
+                }
 
                 val inputStream = body.byteStream()
                 val outputStream = java.io.FileOutputStream(outputFile, isResuming)
@@ -1724,11 +1948,14 @@ class DownloadRepository {
             }
         }
 
+        pausedByUser.remove(id)
+        PendingDownloadStore.remove(id)
         item?.localUri?.let { path ->
             reservedAudioPaths.remove(path)
             DownloadMetadataStore.remove(path)
             try {
                 val file = File(path)
+                PartFiles.discard(file)
                 if (file.exists()) {
                     file.delete()
                 }
@@ -1808,9 +2035,9 @@ class DownloadRepository {
                     SocialMediaPostResolver.resolveInstagramPage(html, postCode)
                 } ?: return null
 
-                // Instagram posts are named after their caption; the platform label remains the
-                // fallback for posts without one. Threads keeps its previous naming.
-                val captionTitle = if (isThreads) null else InstagramTitle.fromCaption(resolvedItems.first().caption)
+                // Instagram and Threads posts are named after their caption; the platform label
+                // remains the fallback for posts without one.
+                val captionTitle = InstagramTitle.fromCaption(resolvedItems.first().caption)
                 val items = resolvedItems.mapIndexed { index, item ->
                     val itemTitle = when {
                         resolvedItems.size == 1 -> captionTitle ?: platformTitle
@@ -1858,16 +2085,16 @@ class DownloadRepository {
 
         // 1. Check if the URL is a direct file link (extremely fast, zero overhead)
         val cleanDirect = lowerUrl.substringBefore("?").substringBefore("#")
-        if (cleanDirect.endsWith(".jpg") || cleanDirect.endsWith(".jpeg") || cleanDirect.endsWith(".png") || cleanDirect.endsWith(".webp") || cleanDirect.endsWith(".gif") ||
-            lowerUrl.contains(".jpg?") || lowerUrl.contains(".jpeg?") || lowerUrl.contains(".png?") || lowerUrl.contains(".webp?")) {
-            val title = cleanDirect.substringAfterLast("/")
+        if (isDirectImageUrl(url)) {
+            val rawName = cleanDirect.substringAfterLast("/")
+            val title = if (rawName.length > 3 && !rawName.equals("media", ignoreCase = true)) rawName else "صورة مشتركة"
             return@withContext com.example.domain.ScrapedMedia(
-                title = if (title.length > 3) title else "صورة مشتركة",
+                title = title,
                 mediaUrl = url,
                 isVideo = false,
                 thumbnailUrl = url,
                 sourceUrl = url,
-                items = listOf(com.example.domain.ScrapedItem(url, false, url, if (title.length > 3) title else "صورة مشتركة"))
+                items = listOf(com.example.domain.ScrapedItem(url, false, url, title))
             )
         }
         if (cleanDirect.endsWith(".mp4") || cleanDirect.endsWith(".webm") || cleanDirect.endsWith(".mkv") || cleanDirect.endsWith(".mov") ||
@@ -1901,7 +2128,7 @@ class DownloadRepository {
             }
         }
 
-        val isYouTube = lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be")
+        val isYouTube = isYouTubeUrl(url)
 
         // 3. YouTube URLs handling
         if (isYouTube) {
@@ -1910,18 +2137,38 @@ class DownloadRepository {
                 val streamExtractor = org.schabi.newpipe.extractor.ServiceList.YouTube.getStreamExtractor(url)
                 streamExtractor.fetchPage()
 
-                val videoStreams = streamExtractor.videoStreams
-                val bestVideo = videoStreams?.firstOrNull { it.getFormat()?.getName()?.contains("mp4", true) == true } ?: videoStreams?.firstOrNull()
-                val isVideoInfo = bestVideo != null
-                val finalUrl = bestVideo?.content ?: url
+                val videoStreams = runCatching { streamExtractor.videoStreams }.getOrNull().orEmpty()
+                val videoOnlyStreams = runCatching { streamExtractor.videoOnlyStreams }.getOrNull().orEmpty()
+                val audioStreams = runCatching { streamExtractor.audioStreams }.getOrNull().orEmpty()
+                val hlsUrl = runCatching { streamExtractor.hlsUrl }.getOrNull().orEmpty()
+
+                val isVideoInfo = classifyNewPipeYouTubeAsVideo(
+                    hasMuxedVideo = videoStreams.isNotEmpty(),
+                    hasAdaptiveVideo = videoOnlyStreams.isNotEmpty(),
+                    hasAudio = audioStreams.isNotEmpty(),
+                    hasHls = hlsUrl.isNotBlank()
+                )
+                if (!isVideoInfo) {
+                    throw IllegalStateException("NewPipe returned no playable streams for $url")
+                }
+
+                val bestThumb = runCatching {
+                    streamExtractor.thumbnails
+                        ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                        ?.url
+                        ?: streamExtractor.thumbnails?.firstOrNull()?.url
+                }.getOrNull().orEmpty().ifBlank {
+                    extractYouTubeVideoId(url)?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }.orEmpty()
+                }
+                val title = runCatching { streamExtractor.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "بدون عنوان"
 
                 return@withContext com.example.domain.ScrapedMedia(
-                    title = streamExtractor.name ?: "بدون عنوان",
+                    title = title,
                     mediaUrl = url,
-                    isVideo = isVideoInfo,
-                    thumbnailUrl = streamExtractor.thumbnails?.firstOrNull()?.url ?: "",
+                    isVideo = true,
+                    thumbnailUrl = bestThumb,
                     sourceUrl = url,
-                    items = listOf(com.example.domain.ScrapedItem(finalUrl, isVideoInfo, streamExtractor.thumbnails?.firstOrNull()?.url ?: "", streamExtractor.name ?: ""))
+                    items = listOf(com.example.domain.ScrapedItem(url, true, bestThumb, title))
                 )
             } catch (e: Exception) {
                 Log.e("DownloadRepository", "NewPipe fetchMediaInfo failed for $url: ${e.message}")
@@ -1941,15 +2188,22 @@ class DownloadRepository {
                 val info = YoutubeDL.getInstance().getInfo(request)
 
                 val ext = info.ext?.lowercase() ?: ""
-                val isVideoInfo = ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "webp" && ext != "gif"
+                val hasMediaFormats = info.formats?.any { it.vcodec != "none" || it.acodec != "none" } == true
+                val isImageOrStoryboard = ext in setOf("jpg", "jpeg", "png", "webp", "gif", "mhtml")
+                if (isImageOrStoryboard && !hasMediaFormats && info.url.isNullOrBlank()) {
+                    throw IllegalStateException("YoutubeDL returned non-media info ($ext) for $url")
+                }
+
+                val thumb = info.thumbnail?.takeIf { it.isNotBlank() }
+                    ?: extractYouTubeVideoId(url)?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }.orEmpty()
 
                 return@withContext com.example.domain.ScrapedMedia(
                     title = info.title ?: "بدون عنوان",
                     mediaUrl = url,
-                    isVideo = isVideoInfo,
-                    thumbnailUrl = info.thumbnail ?: "",
+                    isVideo = true,
+                    thumbnailUrl = thumb,
                     sourceUrl = url,
-                    items = listOf(com.example.domain.ScrapedItem(url, isVideoInfo, info.thumbnail ?: "", info.title ?: ""))
+                    items = listOf(com.example.domain.ScrapedItem(url, true, thumb, info.title ?: ""))
                 )
             } catch (e: Exception) {
                 Log.e("DownloadRepository", "YoutubeDL fetchMediaInfo failed for url: $url: ${e.message}")
@@ -1963,7 +2217,9 @@ class DownloadRepository {
             }
         }
 
-        // 4. Try fast HTML scraper for non-YouTube URLs (Facebook, Twitter, etc.)
+        // 4. Try fast HTML scraper ONLY when a direct video URL (og:video) is present.
+        // Never short-circuit on og:image alone: video sites (Facebook, TikTok, X, etc.) expose
+        // og:image cover thumbnails in unauthenticated HTML, which previously bypassed YoutubeDL.
         if (!isYouTube && !isInstagramUrl && !isThreadsUrl) {
             val fastMedia = fetchMediaInfoFast(url)
             if (fastMedia != null) {
@@ -1983,20 +2239,38 @@ class DownloadRepository {
             request.addOption("--no-check-certificates")
             val info = YoutubeDL.getInstance().getInfo(request)
 
-            val ext = info.ext?.lowercase() ?: ""
-            val isVideoInfo = ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "webp" && ext != "gif"
+            val ext = info.ext?.lowercase()?.trim() ?: ""
+            val hasMediaFormats = info.formats?.any {
+                (it.vcodec != null && it.vcodec != "none") || (it.acodec != null && it.acodec != "none")
+            } == true
+            val isVideoInfo = if (isYouTube) {
+                true
+            } else {
+                classifyYoutubeDlNonYouTubeAsVideo(
+                    ext = ext,
+                    directUrl = info.url,
+                    hasMediaFormats = hasMediaFormats
+                )
+            }
 
             // For Instagram yt-dlp's title is only "Video by <user>"; the caption is `description`.
             val extractorTitle = info.title ?: "بدون عنوان"
-            val captionTitle = if (isInstagramUrl) InstagramTitle.fromCaption(info.description) else null
+            val captionTitle = if (isInstagramUrl || isThreadsUrl) InstagramTitle.fromCaption(info.description) else null
+            val resolvedMediaUrl = if (!isVideoInfo) {
+                info.url?.takeIf { isDirectFileUrl(it) } ?: url
+            } else {
+                url
+            }
+            val resolvedThumb = info.thumbnail?.takeIf { it.isNotBlank() }
+                ?: if (!isVideoInfo && isDirectFileUrl(resolvedMediaUrl)) resolvedMediaUrl else ""
 
             return@withContext com.example.domain.ScrapedMedia(
                 title = captionTitle ?: extractorTitle,
-                mediaUrl = url,
+                mediaUrl = resolvedMediaUrl,
                 isVideo = isVideoInfo,
-                thumbnailUrl = info.thumbnail ?: "",
+                thumbnailUrl = resolvedThumb,
                 sourceUrl = url,
-                items = listOf(com.example.domain.ScrapedItem(url, isVideoInfo, info.thumbnail ?: "", captionTitle ?: info.title ?: "")),
+                items = listOf(com.example.domain.ScrapedItem(resolvedMediaUrl, isVideoInfo, resolvedThumb, captionTitle ?: info.title ?: "")),
                 filterTitle = extractorTitle
             )
         } catch (e: Exception) {
@@ -2011,12 +2285,69 @@ class DownloadRepository {
                 throw Exception("تعذر استخراج ملف الوسائط الأصلي من Threads. تأكد أن المنشور عام ثم أعد المحاولة.")
             }
 
+            // Only fall back to an HTML og:image for non-video webpages after yt-dlp fails.
+            if (!isYouTube && !isLikelyVideoPageUrl(url)) {
+                fetchImageFallbackFromHtml(url)?.let { return@withContext it }
+            }
+
             val msg = e.message ?: ""
             if (msg.contains("Unsupported URL") || msg.contains("generic information extractor")) {
                 throw Exception("الرابط غير مدعوم أو لا يحتوي على وسائط قابلة للتنزيل.")
             }
             throw Exception("عذراً، فشل جلب معلومات الوسائط: ${e.localizedMessage ?: e.message}")
         }
+    }
+
+    /**
+     * NewPipe separates muxed [videoStreams] from adaptive [videoOnlyStreams], [audioStreams], and [hlsUrl].
+     * Any playable stream means the link is a real YouTube media stream, never a cover image.
+     */
+    internal fun classifyNewPipeYouTubeAsVideo(
+        hasMuxedVideo: Boolean,
+        hasAdaptiveVideo: Boolean,
+        hasAudio: Boolean,
+        hasHls: Boolean
+    ): Boolean = hasMuxedVideo || hasAdaptiveVideo || hasAudio || hasHls
+
+    internal fun classifyYoutubeDlNonYouTubeAsVideo(
+        ext: String?,
+        directUrl: String?,
+        hasMediaFormats: Boolean = false
+    ): Boolean {
+        val cleanExt = ext?.lowercase()?.trim().orEmpty()
+        if (cleanExt in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif")) {
+            return false
+        }
+        if (!hasMediaFormats && !directUrl.isNullOrBlank() && isDirectImageUrl(directUrl)) {
+            return false
+        }
+        return true
+    }
+
+    private fun isLikelyVideoPageUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("/reel") ||
+            lower.contains("/watch") ||
+            lower.contains("/video") ||
+            lower.contains("fb.watch") ||
+            lower.contains("tiktok.com") ||
+            lower.contains("vimeo.com") ||
+            lower.contains("dailymotion.com") ||
+            lower.contains("twitch.tv")
+    }
+
+    internal fun isDirectFastVideoUrl(videoUrl: String): Boolean {
+        val trimmed = videoUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        val path = trimmed.lowercase().substringBefore("?").substringBefore("#")
+        if (path.endsWith(".html") || path.endsWith(".htm") || path.endsWith(".php") ||
+            path.contains("/embed/") || path.contains("/player/")
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun findMetaTag(html: String, attributeValue: String): String? {
@@ -2045,6 +2376,17 @@ class DownloadRepository {
             .replace("&gt;", ">")
     }
 
+    private fun extractHtmlTitle(html: String): String {
+        var title = findMetaTag(html, "og:title") ?: findMetaTag(html, "twitter:title")
+        if (title.isNullOrEmpty()) {
+            val m = Pattern.compile("<title>([^<]+)</title>", Pattern.CASE_INSENSITIVE).matcher(html)
+            if (m.find()) {
+                title = m.group(1)
+            }
+        }
+        return title?.let { decodeHtmlEntities(it) } ?: "وسائط مشتركة"
+    }
+
     private fun fetchMediaInfoFast(url: String): com.example.domain.ScrapedMedia? {
         try {
             val client = com.example.api.NetworkModule.okHttpClient
@@ -2057,37 +2399,25 @@ class DownloadRepository {
                 if (!response.isSuccessful) return null
                 val html = response.body?.string() ?: return null
 
-                var title = findMetaTag(html, "og:title") ?: findMetaTag(html, "twitter:title")
-                if (title == null || title.isEmpty()) {
-                    val m = Pattern.compile("<title>([^<]+)</title>", Pattern.CASE_INSENSITIVE).matcher(html)
-                    if (m.find()) {
-                        title = m.group(1)
-                    }
-                }
-                title = title?.let { decodeHtmlEntities(it) } ?: "وسائط مشتركة"
+                val rawVideoUrl = findMetaTag(html, "og:video:secure_url")
+                    ?: findMetaTag(html, "og:video:url")
+                    ?: findMetaTag(html, "og:video")
+                val videoUrl = rawVideoUrl?.let { decodeHtmlEntities(it) }?.takeIf { isDirectFastVideoUrl(it) }
+                    ?: return null
 
-                var imageUrl = findMetaTag(html, "og:image") ?: findMetaTag(html, "twitter:image") ?: findMetaTag(html, "og:image:secure_url")
-                imageUrl = imageUrl?.let { decodeHtmlEntities(it) } ?: ""
-
-                var videoUrl = findMetaTag(html, "og:video") ?: findMetaTag(html, "og:video:url") ?: findMetaTag(html, "og:video:secure_url") ?: findMetaTag(html, "twitter:player")
-                videoUrl = videoUrl?.let { decodeHtmlEntities(it) } ?: ""
-
-                if (imageUrl.isEmpty() && videoUrl.isEmpty()) {
-                    return null
-                }
-
-                val isVideo = videoUrl.isNotEmpty()
-                val mediaUrlToUse = if (isVideo) videoUrl else imageUrl
+                val title = extractHtmlTitle(html)
+                val imageUrl = (findMetaTag(html, "og:image") ?: findMetaTag(html, "twitter:image") ?: findMetaTag(html, "og:image:secure_url"))
+                    ?.let { decodeHtmlEntities(it) } ?: ""
 
                 return com.example.domain.ScrapedMedia(
                     title = title,
-                    mediaUrl = mediaUrlToUse,
-                    isVideo = isVideo,
+                    mediaUrl = videoUrl,
+                    isVideo = true,
                     thumbnailUrl = imageUrl,
                     sourceUrl = url,
                     items = listOf(com.example.domain.ScrapedItem(
-                        url = mediaUrlToUse,
-                        isVideo = isVideo,
+                        url = videoUrl,
+                        isVideo = true,
                         thumbnailUrl = imageUrl,
                         title = title
                     ))
@@ -2095,6 +2425,56 @@ class DownloadRepository {
             }
         } catch (e: Exception) {
             Log.e("DownloadRepository", "Fast HTML scraper failed for $url", e)
+        }
+        return null
+    }
+
+    private fun fetchImageFallbackFromHtml(url: String): com.example.domain.ScrapedMedia? {
+        try {
+            val client = com.example.api.NetworkModule.okHttpClient
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val html = response.body?.string() ?: return null
+
+                val ogType = findMetaTag(html, "og:type")?.lowercase().orEmpty()
+                if (ogType.startsWith("video")) return null
+
+                val rawImageUrl = (
+                    findMetaTag(html, "og:image:secure_url")
+                        ?: findMetaTag(html, "og:image")
+                        ?: findMetaTag(html, "twitter:image:src")
+                        ?: findMetaTag(html, "twitter:image")
+                    )
+                    ?.let { decodeHtmlEntities(it).trim() }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return null
+                val imageUrl = runCatching {
+                    val resolved = java.net.URI(url).resolve(rawImageUrl).toString()
+                    if (resolved.startsWith("http", ignoreCase = true)) resolved else null
+                }.getOrNull() ?: return null
+
+                val title = extractHtmlTitle(html)
+                return com.example.domain.ScrapedMedia(
+                    title = title,
+                    mediaUrl = imageUrl,
+                    isVideo = false,
+                    thumbnailUrl = imageUrl,
+                    sourceUrl = url,
+                    items = listOf(com.example.domain.ScrapedItem(
+                        url = imageUrl,
+                        isVideo = false,
+                        thumbnailUrl = imageUrl,
+                        title = title
+                    ))
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("DownloadRepository", "HTML image fallback failed for $url", e)
         }
         return null
     }

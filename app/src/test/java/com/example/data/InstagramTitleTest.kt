@@ -96,3 +96,22 @@ class InstagramTitleTest {
         assertFalse(InstagramTitle.isInstagramSource("https://scontent.cdninstagram.com/v/a.jpg"))
     }
 }
+
+class ThreadsTitleTest {
+    @Test
+    fun threadsAndInstagramBothUseCaptionNaming() {
+        assertTrue(InstagramTitle.isThreadsSource("https://www.threads.net/@a/post/abc"))
+        assertTrue(InstagramTitle.isThreadsSource("https://threads.com/@a/post/abc?x=1"))
+        assertTrue(InstagramTitle.isCaptionNamedSource("https://www.instagram.com/p/abc/"))
+        assertTrue(InstagramTitle.isCaptionNamedSource("https://www.threads.net/t/abc"))
+        assertFalse(InstagramTitle.isCaptionNamedSource("https://www.youtube.com/watch?v=abc"))
+        assertFalse(InstagramTitle.isThreadsSource("https://notthreads.net/@a"))
+    }
+
+    @Test
+    fun anEmptyCaptionFallsBackToThePlatformNotToAnInstagramName() {
+        assertEquals("ثريدز", InstagramTitle.fileStem("😀", "https://www.threads.net/@a/post/abc"))
+        assertEquals("انستجرام", InstagramTitle.fileStem("😀", "https://www.instagram.com/p/abc/"))
+        assertEquals("ملاحظة جميلة (2)", InstagramTitle.fileStem("ملاحظة جميلة (2)", "https://www.threads.net/@a/post/abc"))
+    }
+}

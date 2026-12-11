@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PlayCircleOutline
@@ -56,6 +57,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +87,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import com.example.data.LocalAudioConversionManager
+import com.example.data.LocalConversionState
+import com.example.data.LocalConversionStatus
 import com.example.ui.theme.CoveArabic
 import com.example.ui.theme.CoveColors
 import com.example.ui.theme.CoveProgressiveTopBlur
@@ -116,6 +121,13 @@ internal fun MyFilesScreen(
     val colors = CoveColors
     val density = LocalDensity.current
     val statusBars = WindowInsets.statusBars
+    val activeConversions by LocalAudioConversionManager.conversions.collectAsState()
+    var activeConvertSheetItem by remember { mutableStateOf<DownloadItem?>(null) }
+
+    val startOrOpenConversion: (DownloadItem) -> Unit = { targetItem ->
+        LocalAudioConversionManager.startOrAttach(context, targetItem)
+        activeConvertSheetItem = targetItem
+    }
 
     val filteredDownloads = remember(downloads, selectedFileTab, fileSearchQuery) {
         downloads.filter { item ->
@@ -280,7 +292,9 @@ internal fun MyFilesScreen(
                             item = item,
                             context = context,
                             downloadViewModel = viewModel,
-                            onOpenGallery = onOpenGallery
+                            onOpenGallery = onOpenGallery,
+                            activeConversion = activeConversions[item.id],
+                            onConvertToAudio = { startOrOpenConversion(item) }
                         )
                     }
                 }
@@ -299,7 +313,9 @@ internal fun MyFilesScreen(
                             item = item,
                             context = context,
                             downloadViewModel = viewModel,
-                            onOpenGallery = onOpenGallery
+                            onOpenGallery = onOpenGallery,
+                            activeConversion = activeConversions[item.id],
+                            onConvertToAudio = { startOrOpenConversion(item) }
                         )
                     }
                 }
@@ -507,6 +523,28 @@ internal fun MyFilesScreen(
                 )
             }
         }
+
+        val sheetItem = activeConvertSheetItem
+        val sheetConversionState = sheetItem?.let { activeConversions[it.id] }
+        if (sheetItem != null && sheetConversionState != null) {
+            ConvertToAudioBottomSheet(
+                conversionState = sheetConversionState,
+                onDismiss = { activeConvertSheetItem = null },
+                onRetry = {
+                    LocalAudioConversionManager.clearFinishedState(sheetItem.id)
+                    LocalAudioConversionManager.startOrAttach(context, sheetItem)
+                },
+                onOpenConvertedAudio = { outputPath ->
+                    activeConvertSheetItem = null
+                    val createdAudio = downloads.firstOrNull { it.localUri == outputPath }
+                    if (createdAudio != null) {
+                        onOpenGallery(createdAudio)
+                    } else {
+                        onSelectedFileTabChange("صوت")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -549,7 +587,9 @@ fun DownloadHistoryItemCard(
     item: DownloadItem,
     context: Context,
     downloadViewModel: DownloadViewModel,
-    onOpenGallery: (DownloadItem) -> Unit
+    onOpenGallery: (DownloadItem) -> Unit,
+    activeConversion: LocalConversionState? = null,
+    onConvertToAudio: () -> Unit = {}
 ) {
     val colors = CoveColors
     val isCompleted = item.progress == 1f || item.statusText.contains("بنجاح")
@@ -766,9 +806,11 @@ fun DownloadHistoryItemCard(
                         AppleRegularFileMenu(
                             expanded = menuExpanded,
                             canModifyFile = !isFailed && fileExistsOnDisk,
+                            showConvertToAudio = !isFailed && fileExistsOnDisk && mediaKind == DownloadedMediaKind.VIDEO,
                             onDismiss = { menuExpanded = false },
                             onRename = { showRenameDialog = true },
                             onShare = { shareDownloadedFile(context, item, mediaKind) },
+                            onConvertToAudio = onConvertToAudio,
                             onInfo = { showInfoSheet = true },
                             onDelete = {
                                 if (isFailed) {
@@ -782,10 +824,57 @@ fun DownloadHistoryItemCard(
                 }
             }
 
-            if (item.progress >= 0f && item.progress < 1.0f && !isCompleted && !isFailed) {
+            val ongoingConversion = activeConversion?.status as? LocalConversionStatus.Converting
+            if (ongoingConversion != null && isCompleted) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.badgeSoftBg)
+                        .clickable(onClick = onConvertToAudio)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("card_converting_audio_strip")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = ongoingConversion.stageText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${(ongoingConversion.progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.accentGlow,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    LinearProgressIndicator(
+                        progress = { ongoingConversion.progress.coerceIn(0.02f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape),
+                        color = colors.accentGlow,
+                        trackColor = colors.segTrack
+                    )
+                }
+            }
+
+            if ((item.isPaused || (item.progress >= 0f && item.progress < 1.0f)) && !isCompleted && !isFailed) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
-                    progress = { item.progress },
+                    progress = { item.progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
@@ -818,7 +907,7 @@ fun DownloadHistoryItemCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = buildString {
-                            append("${(item.progress * 100).toInt()}%")
+                            append("${(item.progress.coerceIn(0f, 1f) * 100).toInt()}%")
                             val speedText = com.example.download.DownloadFormat.speed(item.speedBytesPerSec)
                             if (speedText.isNotEmpty()) {
                                 append(" • ")
@@ -831,6 +920,24 @@ fun DownloadHistoryItemCard(
                     )
                     if (!isFailed && item.statusText != "تم إلغاء التنزيل") {
                         Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (item.isPaused) downloadViewModel.resumeDownload(item.id)
+                                    else downloadViewModel.pauseDownload(item.id)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (item.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (item.isPaused) "استئناف التنزيل" else "إيقاف التنزيل مؤقتاً",
+                                tint = colors.accentGlow,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(2.dp))
                         Box(
                             modifier = Modifier
                                 .size(24.dp)

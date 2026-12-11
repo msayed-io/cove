@@ -75,7 +75,12 @@ class ShareActivity : ComponentActivity() {
             window.isStatusBarContrastEnforced = false
         }
 
-        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+            ?: intent?.clipData?.let { clip ->
+                if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+            }
+            ?: intent?.dataString
+            ?: ""
         val url = extractUrl(sharedText)
 
         if (url == null) {
@@ -236,7 +241,7 @@ class ShareActivity : ComponentActivity() {
         val pattern = Pattern.compile(urlRegex, Pattern.CASE_INSENSITIVE)
         val matcher = pattern.matcher(text)
         if (matcher.find()) {
-            return matcher.group().trim()
+            return matcher.group().trim().trimEnd('.', ',', ')', ';', '!', '?', '"', '\'', '»', '›')
         }
         return null
     }
@@ -551,8 +556,8 @@ fun ShareBottomSheetFlow(
                             onClick = {
                                 if (selectedUrls.isNotEmpty()) {
                                     val originalLink = media.sourceUrl.ifBlank { url }
-                                    // Instagram items carry their own number, so names stay distinct.
-                                    val isInstagram = com.example.data.InstagramTitle.isInstagramSource(originalLink)
+                                    // Instagram and Threads items carry their own number, so names stay distinct.
+                                    val isInstagram = com.example.data.InstagramTitle.isCaptionNamedSource(originalLink)
                                     val requests = media.items.filter { selectedUrls.contains(it.url) }.map { item ->
                                         DownloadRequest(
                                             title = if (isInstagram) item.title else media.title,

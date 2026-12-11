@@ -32,7 +32,9 @@ data class DownloadItem(
     val bytesDownloaded: Long = -1L,
     val totalBytes: Long = -1L,
     val speedBytesPerSec: Long = -1L,
-    val etaSeconds: Long = -1L
+    val etaSeconds: Long = -1L,
+    /** The user paused this download; its bytes are kept and "استئناف" continues it. */
+    val isPaused: Boolean = false
 )
 
 sealed interface ScrapingState {
@@ -91,20 +93,21 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        val extractedUrl = extractHttpUrl(input) ?: input
+        val isWebUrl = android.util.Patterns.WEB_URL.matcher(input).matches() || extractHttpUrl(input) != null
+
         // Check if it's a URL
-        if (android.util.Patterns.WEB_URL.matcher(input).matches()) {
+        if (isWebUrl) {
             _scrapingState.value = ScrapingState.Loading
             viewModelScope.launch {
                 try {
-                    val isYouTube = input.contains("youtube.com") || input.contains("youtu.be")
+                    val isYouTube = extractedUrl.contains("youtube.com", ignoreCase = true) ||
+                        extractedUrl.contains("youtu.be", ignoreCase = true) ||
+                        extractedUrl.contains("youtube-nocookie.com", ignoreCase = true)
                     if (isYouTube) {
-                        val videoId = if (input.contains("youtu.be")) {
-                            input.substringAfterLast("/")
-                        } else {
-                            if (input.contains("v=")) input.substringAfter("v=").substringBefore("&")
-                            else input.substringAfterLast("/")
-                        }
-                        
+                        val videoId = downloadRepository.extractYouTubeVideoId(extractedUrl)
+                            ?: extractedUrl.substringAfterLast("/").substringBefore("?").substringBefore("&")
+
                         var media: ScrapedMedia? = null
                         try {
                             val streams = getStreamUseCase(videoId)
@@ -115,11 +118,11 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                                 }
                                 media = ScrapedMedia(
                                     title = streams.title,
-                                    mediaUrl = input,
+                                    mediaUrl = extractedUrl,
                                     isVideo = true,
                                     thumbnailUrl = streams.thumbnailUrl,
-                                    sourceUrl = input,
-                                    items = listOf(ScrapedItem(url = input, isVideo = true, thumbnailUrl = streams.thumbnailUrl, title = streams.title))
+                                    sourceUrl = extractedUrl,
+                                    items = listOf(ScrapedItem(url = extractedUrl, isVideo = true, thumbnailUrl = streams.thumbnailUrl, title = streams.title))
                                 )
                             }
                         } catch (e: Exception) {
@@ -127,7 +130,7 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                         }
 
                         if (media == null) {
-                            media = downloadRepository.fetchMediaInfo(input)
+                            media = downloadRepository.fetchMediaInfo(extractedUrl)
                         }
 
                         if (ContentFilter.containsBlockedContent(media.title)) {
@@ -137,7 +140,7 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                         _scrapingState.value = ScrapingState.Success(media)
                     } else {
                         // For non-YouTube links, use our super fast and robust scraper
-                        val media = downloadRepository.fetchMediaInfo(input)
+                        val media = downloadRepository.fetchMediaInfo(extractedUrl)
                         if (ContentFilter.containsBlockedContent(media.filterTitle)) {
                             _scrapingState.value = ScrapingState.Error("عذراً، تم حظر هذا المحتوى لتضمينه مواد موسيقية/أغاني.")
                             return@launch
@@ -152,6 +155,17 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
         } else {
             // It's a search query - this will be handled by SearchViewModel in MainActivity
             requestedTab = ScreenTab.DOWNLOAD
+        }
+    }
+
+    private fun extractHttpUrl(text: String): String? {
+        val matcher = java.util.regex.Pattern
+            .compile("https?://[\\w\\-]+(\\.[\\w\\-]+)+[/#?]?\\S*", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(text)
+        return if (matcher.find()) {
+            matcher.group().trim().trimEnd('.', ',', ')', ';', '!', '?', '"', '\'', '»', '›')
+        } else {
+            null
         }
     }
 
@@ -224,16 +238,49 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
         downloadUrl(title, url, isVideo, isAudioOnly, thumbnailUrl)
     }
 
-    /** Cancels a running background download without removing its entry. */
+    /** Cancels a running or paused background download and removes its card immediately. */
     fun cancelDownload(id: Long) {
         try {
             downloadRepository.markCancelledByUser(id)
             downloadRepository.stopActiveNetworkTask(id)
             DownloadScheduler.cancel(context, id)
-            downloadRepository.markDownloadStatus(id, "تم إلغاء التنزيل")
+            downloadRepository.cancelAndRemoveDownload(id)
+            com.example.download.DownloadNotifications.cancelProgress(context, id)
         } catch (e: Exception) {
             Log.e("DownloadViewModel", "Failed to cancel download $id", e)
         }
+    }
+
+    /** Pauses a running download. Its bytes are kept so that [resumeDownload] continues from them. */
+    fun pauseDownload(id: Long) {
+        try {
+            downloadRepository.pauseDownload(id)
+            DownloadScheduler.cancel(context, id)
+            com.example.download.DownloadNotifications.cancelProgress(context, id)
+        } catch (e: Exception) {
+            Log.e("DownloadViewModel", "Failed to pause download $id", e)
+        }
+    }
+
+    /** Continues a paused download from the bytes already on the device. */
+    fun resumeDownload(id: Long) {
+        val pending = downloadRepository.prepareResume(id)
+        if (pending == null) {
+            android.widget.Toast.makeText(context, "تعذر استئناف هذا التنزيل، أعد تنزيله", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        DownloadScheduler.enqueue(
+            context = context,
+            downloadId = pending.id,
+            title = pending.title,
+            url = pending.url,
+            isVideo = pending.isVideo,
+            isAudioOnly = pending.isAudioOnly,
+            thumbnailUrl = pending.thumbnailUrl,
+            outputPath = pending.outputPath,
+            sourceUrl = pending.sourceUrl,
+            replace = true
+        )
     }
 
     fun renameDownload(id: Long, newTitle: String, onResult: (Boolean) -> Unit = {}) {

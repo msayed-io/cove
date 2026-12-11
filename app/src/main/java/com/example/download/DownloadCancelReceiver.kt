@@ -23,8 +23,8 @@ class DownloadCancelReceiver : BroadcastReceiver() {
             val repository = NetworkModule.downloadRepository
             repository.markCancelledByUser(downloadId)
             repository.stopActiveNetworkTask(downloadId)
-            repository.markDownloadStatus(downloadId, "تم إلغاء التنزيل")
             DownloadScheduler.cancel(context, downloadId)
+            repository.cancelAndRemoveDownload(downloadId)
             DownloadNotifications.cancelProgress(context, downloadId)
         } catch (t: Throwable) {
             Log.w("DownloadCancelReceiver", "Failed to cancel download $downloadId", t)

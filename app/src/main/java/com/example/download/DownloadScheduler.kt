@@ -46,7 +46,8 @@ object DownloadScheduler {
         isAudioOnly: Boolean,
         thumbnailUrl: String?,
         outputPath: String?,
-        sourceUrl: String = url
+        sourceUrl: String = url,
+        replace: Boolean = false
     ) {
         com.example.data.AppSettingsStore.init(context)
         val requiredNetwork = if (com.example.data.AppSettingsStore.current.wifiOnlyDownloads) {
@@ -78,7 +79,12 @@ object DownloadScheduler {
             .build()
 
         WorkManager.getInstance(context)
-            .enqueueUniqueWork(workName(downloadId), ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork(
+                workName(downloadId),
+                // Resuming a paused download replaces its cancelled job; a normal start never duplicates.
+                if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                request
+            )
     }
 
     /** Cancels a single download (used by the notification action and the UI). */

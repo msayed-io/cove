@@ -3,7 +3,7 @@ package com.example.data
 /**
  * Naming rules for Instagram downloads: the post caption becomes the title.
  *
- * Instagram only — every other platform keeps its previous naming.
+ * Instagram and Threads (both Meta) — every other platform keeps its previous naming.
  * Pure Kotlin (no Android types) so it can be unit tested.
  */
 internal object InstagramTitle {
@@ -21,21 +21,33 @@ internal object InstagramTitle {
     private const val MAX_FILE_STEM_BYTES = 150
 
     private const val FALLBACK_FILE_STEM = "انستجرام"
+    private const val THREADS_FALLBACK_FILE_STEM = "ثريدز"
 
     private val whitespaceAndControls = Regex("""[\p{Cc}\p{Z}]+""")
     private val emojiLeftovers = Regex("""[\u20D0-\u20FF\uFE00-\uFE0F]""")
     private val unsafeInFileName = Regex("""[^\p{L}\p{M}\p{Nd}_ \u0600-\u06FF]""")
     private val itemNumber = Regex(""" \(\d{1,2}\)$""")
 
+    private fun hostOf(url: String): String = url.substringAfter("://")
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringBefore(':')
+        .lowercase()
+
     fun isInstagramSource(url: String): Boolean {
-        val host = url.substringAfter("://")
-            .substringBefore('/')
-            .substringBefore('?')
-            .substringBefore('#')
-            .substringBefore(':')
-            .lowercase()
+        val host = hostOf(url)
         return host == "instagram.com" || host.endsWith(".instagram.com")
     }
+
+    fun isThreadsSource(url: String): Boolean {
+        val host = hostOf(url)
+        return host == "threads.net" || host.endsWith(".threads.net") ||
+            host == "threads.com" || host.endsWith(".threads.com")
+    }
+
+    /** Posts whose title is the author's caption and whose files are named after it. */
+    fun isCaptionNamedSource(url: String): Boolean = isInstagramSource(url) || isThreadsSource(url)
 
     /** The caption as a single line, or null when the post has none. */
     fun fromCaption(caption: String?): String? {
@@ -49,7 +61,8 @@ internal object InstagramTitle {
     fun numbered(title: String, number: Int): String = "$title ($number)"
 
     /** File-name part derived from a title. A carousel number survives truncation. */
-    fun fileStem(title: String): String {
+    fun fileStem(title: String, sourceUrl: String = ""): String {
+        val fallback = if (isThreadsSource(sourceUrl)) THREADS_FALLBACK_FILE_STEM else FALLBACK_FILE_STEM
         val number = itemNumber.find(title)?.value.orEmpty()
         val safe = title.dropLast(number.length)
             .replace(whitespaceAndControls, " ")
@@ -57,7 +70,7 @@ internal object InstagramTitle {
             .replace(unsafeInFileName, "")
             .replace(whitespaceAndControls, " ")
             .trim()
-        return fit(safe, MAX_FILE_STEM_BYTES - number.length).ifEmpty { FALLBACK_FILE_STEM } + number
+        return fit(safe, MAX_FILE_STEM_BYTES - number.length).ifEmpty { fallback } + number
     }
 
     /**

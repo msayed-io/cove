@@ -1487,10 +1487,7 @@ class ExpandingLabelPillNavBar @JvmOverloads constructor(
                         : clamp(u_glassOpacity + (1.0 - bgLuma) * 0.08, 0.12, 0.32);
                     trackRGB = mix(frostBg, adaptiveTint, tintMix);
 
-                    // Soft silvery-white Rim Glow & 1px Specular Rim on capsule & detached orb
-                    float tFresnel = pow(tSlope, 1.9) * (0.45 + 0.55 * (dot(trackNormal, normalize(vec2(-0.45, -0.89))) * 0.5 + 0.5));
-                    trackRGB += vec3(1.0) * (tFresnel * mix(0.22, 0.15, u_isDark));
-
+                    // Crisp 1px outer Specular Rim on capsule & detached orb (no broad internal glow)
                     float aaTrackRim = 1.0 / max(1.0, u_dpr);
                     float trackRimCov = clamp(0.5 - (abs(trackDist + 0.5) - 0.5) / aaTrackRim, 0.0, 1.0);
                     float trackRimInt = 0.06 + 0.36 * pow(max(0.0, -trackNormal.y), 4.5) + 0.20 * pow(max(0.0, trackNormal.y), 4.5);
@@ -1586,19 +1583,8 @@ class ExpandingLabelPillNavBar @JvmOverloads constructor(
                 }
 
                 float activeGlass = clamp(u_lift, 0.0, 1.0);
-                float lensGlow = activeGlass;
-                vec2 lightDir = normalize(vec2(-0.45, -0.89));
-                float dirLight = dot(normal2D, lightDir) * 0.5 + 0.5;
-                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.4);
 
-                float innerSpecular = fresnel * (0.45 + 0.55 * dirLight);
-                float topSheen = smoothstep(0.6, -1.0, p.y / u_pillHalfSize.y) * 0.05 * lensGlow;
-
-                vec3 specularColor = mix(vec3(1.0), u_edgeTint, 0.35);
-                glassCol += specularColor * (innerSpecular * 0.36 * lensGlow * mix(1.0, 0.78, u_isDark));
-                glassCol += vec3(1.0) * topSheen;
-
-                // GPU Physical 1px Screen-Space Specular Rim (soft 0.20x at rest, full 1.0x when lifted/dragged)
+                // GPU Physical 1px Screen-Space Specular Rim (no broad internal glow or top sheen)
                 float aaRim = 1.0 / max(1.0, u_dpr);
                 float rimCov = clamp(0.5 - (abs(d + 0.5) - 0.5) / aaRim, 0.0, 1.0);
                 float rimInt = 0.08 + 0.46 * pow(max(0.0, -normal2D.y), 4.5) + 0.28 * pow(max(0.0, normal2D.y), 4.5);

@@ -4,19 +4,18 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,43 +25,33 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.HistoryToggleOff
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -73,24 +62,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppSettingsStore
-import com.example.data.DefaultDownloadFormat
-import com.example.data.ThemeMode
-import com.example.data.VideoQualityPref
 import com.example.ui.theme.CG
 import com.example.ui.theme.CoveArabic
 import com.example.ui.theme.CoveBrand
@@ -99,7 +86,6 @@ import com.example.ui.theme.CoveProgressiveTopBlur
 import com.example.ui.theme.CoveRimTarget
 import com.example.ui.theme.GlassMaterial
 import com.example.ui.theme.glass
-import com.example.ui.theme.pressClickEffect
 import com.example.ui.theme.progressiveBlurBackdrop
 import com.example.ui.theme.rememberProgressiveBlurBackdrop
 import com.example.ui.theme.specularRim
@@ -107,8 +93,7 @@ import com.example.ui.theme.specularRim
 @Composable
 internal fun SettingsScreen(
     searchViewModel: SearchViewModel,
-    hasPermissionState: Boolean,
-    onRequestPermission: () -> Unit,
+    onOpenWhatsAppStatuses: () -> Unit = {},
     settingsViewModel: SettingsViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -161,375 +146,24 @@ internal fun SettingsScreen(
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             }
 
-            // Header matching MyFilesScreen with Cove Brand Pill
+            // Header matching MyFilesScreen
             item(key = "settings_header") {
-                Row(
+                Text(
+                    text = "الإعدادات",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "الإعدادات",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "تخصيص الهوية الزجاجية، محرك التنزيل، والخصوصية",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                    }
-
-                    Spacer(Modifier.width(12.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .specularRim(
-                                target = CoveRimTarget.SETTINGS_CAPSULE,
-                                capsule = true,
-                                radius = 16.dp
-                            )
-                            .clip(CircleShape)
-                            .background(colors.badgeSoftBg)
-                            .border(0.75.dp, colors.badgeBorder, CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
-                            color = colors.accentGlow,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = CoveBrand
-                        )
-                    }
-                }
+                        .padding(vertical = 10.dp)
+                )
             }
 
             // Live Storage & System Telemetry Hero Card
             item(key = "settings_storage_hero") {
-                StorageHeroGlassCard(
-                    stats = storageStats,
-                    hasPermission = hasPermissionState,
-                    onRequestPermission = onRequestPermission
-                )
+                StorageHeroGlassCard(stats = storageStats)
             }
 
-            // 1. Appearance & Liquid Glass Section
-            item(key = "settings_appearance_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SettingsSectionHeader(
-                        title = "المظهر والهوية الزجاجية",
-                        icon = Icons.Rounded.Palette
-                    )
-                    SettingsGlassGroupCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "الوضع اللوني للتطبيق",
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = CoveArabic
-                                )
-                                Text(
-                                    text = "اختر بين الداكن OLED أو الفاتح البلوري أو متابعة النظام",
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontFamily = CoveArabic
-                                )
-                            }
-
-                            CoveSegmentedCapsuleBar(
-                                options = listOf(
-                                    ThemeMode.SYSTEM to ThemeMode.SYSTEM.labelAr,
-                                    ThemeMode.DARK to ThemeMode.DARK.labelAr,
-                                    ThemeMode.LIGHT to ThemeMode.LIGHT.labelAr
-                                ),
-                                selected = settings.themeMode,
-                                onSelect = { mode -> AppSettingsStore.setThemeMode(context, mode) },
-                                tagPrefix = "settings_theme_pill"
-                            )
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Contrast,
-                            title = "تقليل شفافية الزجاج",
-                            subtitle = "تعتيم الأسطح الزجاجية لوضوح أعلى وتباين أقوى للنصوص",
-                            checked = settings.reducedGlassTransparency,
-                            onCheckedChange = { AppSettingsStore.setReducedGlassTransparency(context, it) },
-                            testTag = "settings_reduce_transparency_switch"
-                        )
-                    }
-                }
-            }
-
-            // 2. Download Engine & Media Quality Section
-            item(key = "settings_download_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SettingsSectionHeader(
-                        title = "محرك التنزيل وجودة الوسائط",
-                        icon = Icons.Rounded.Tune
-                    )
-                    SettingsGlassGroupCard {
-                        // Default Download Format Segmented Pill
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "النمط الافتراضي للتنزيل",
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = CoveArabic
-                                )
-                                Text(
-                                    text = "يُحدد تلقائياً عند تحليل الروابط أو مشاركتها لسرعة البدء",
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontFamily = CoveArabic
-                                )
-                            }
-
-                            CoveSegmentedCapsuleBar(
-                                options = listOf(
-                                    DefaultDownloadFormat.VIDEO to DefaultDownloadFormat.VIDEO.labelAr,
-                                    DefaultDownloadFormat.AUDIO to DefaultDownloadFormat.AUDIO.labelAr
-                                ),
-                                selected = settings.defaultFormat,
-                                onSelect = { format -> AppSettingsStore.setDefaultFormat(context, format) },
-                                tagPrefix = "settings_default_format"
-                            )
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        // Video Quality Capsule Strip
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.badgeSoftBg)
-                                            .border(0.6.dp, colors.badgeBorder, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.HighQuality,
-                                            contentDescription = null,
-                                            tint = colors.accentGlow,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = "سقف جودة الفيديو",
-                                            color = colors.textPrimary,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = CoveArabic
-                                        )
-                                        Text(
-                                            text = settings.videoQuality.labelAr,
-                                            color = colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            fontFamily = CoveArabic
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                VideoQualityPref.entries.forEach { quality ->
-                                    val selected = settings.videoQuality == quality
-                                    Box(
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 40.dp)
-                                            .specularRim(
-                                                target = CoveRimTarget.SETTINGS_CAPSULE,
-                                                capsule = true,
-                                                radius = 20.dp
-                                            )
-                                            .clip(CircleShape)
-                                            .background(
-                                                brush = if (selected) {
-                                                    Brush.horizontalGradient(
-                                                        listOf(colors.accentPrimary, colors.accentPrimaryEnd)
-                                                    )
-                                                } else {
-                                                    SolidColor(colors.surfaceSubtle)
-                                                }
-                                            )
-                                            .border(
-                                                width = if (colors.isDark) 0.5.dp else 0.75.dp,
-                                                color = if (selected) colors.accentPrimary else colors.borderStandard,
-                                                shape = CircleShape
-                                            )
-                                            .pressClickEffect { AppSettingsStore.setVideoQuality(context, quality) }
-                                            .testTag("settings_quality_${quality.key}")
-                                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = quality.shortLabel,
-                                            color = if (selected) colors.onAccentPrimary else colors.textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            fontFamily = CoveArabic
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Wifi,
-                            title = "التنزيل عبر Wi-Fi فقط",
-                            subtitle = "تأجيل التنزيلات الجديدة تلقائياً لحين الاتصال بشبكة غير محدودة",
-                            checked = settings.wifiOnlyDownloads,
-                            onCheckedChange = { AppSettingsStore.setWifiOnlyDownloads(context, it) },
-                            testTag = "settings_wifi_only_switch"
-                        )
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Album,
-                            title = "تضمين الغلاف داخل الصوت",
-                            subtitle = "حفظ صورة الغلاف واسم القناة داخل ملفات M4A تلقائياً",
-                            checked = settings.embedAudioArtwork,
-                            onCheckedChange = { AppSettingsStore.setEmbedAudioArtwork(context, it) },
-                            testTag = "settings_embed_cover_switch"
-                        )
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Image,
-                            title = "حفظ الصور المصغرة للمعاينة",
-                            subtitle = "تخزين معاينة خفيفة للفيديوهات لعرضها فوراً في مكتبتك",
-                            checked = settings.saveCompanionThumbnails,
-                            onCheckedChange = { AppSettingsStore.setSaveCompanionThumbnails(context, it) },
-                            testTag = "settings_save_thumbs_switch"
-                        )
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.5.dp,
-                            color = colors.divider
-                        )
-
-                        val extractorSubtitle = when (val st = extractorState) {
-                            is ExtractorUpdateState.Updating -> "جاري الاتصال وجلب أحدث قواعد الاستخراج..."
-                            is ExtractorUpdateState.Success -> st.message
-                            is ExtractorUpdateState.Error -> st.message
-                            is ExtractorUpdateState.Idle -> "تحديث تعريفات YouTube ووسائط المنصات الاجتماعية"
-                        }
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Bolt,
-                            title = "تحديث محرك الاستخراج",
-                            subtitle = extractorSubtitle,
-                            trailingBadge = null,
-                            enabled = extractorState !is ExtractorUpdateState.Updating,
-                            onClick = { settingsViewModel.updateExtractorEngine() },
-                            testTag = "settings_update_extractor_btn",
-                            trailingSlot = {
-                                if (extractorState is ExtractorUpdateState.Updating) {
-                                    CircularProgressIndicator(
-                                        color = colors.accentGlow,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    val pillText = when (extractorState) {
-                                        is ExtractorUpdateState.Success -> "محدّث"
-                                        is ExtractorUpdateState.Error -> "إعادة"
-                                        else -> "فحص الآن"
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .specularRim(
-                                                target = CoveRimTarget.SETTINGS_CAPSULE,
-                                                capsule = true,
-                                                radius = 16.dp
-                                            )
-                                            .clip(CircleShape)
-                                            .background(colors.badgeSoftBg)
-                                            .border(0.7.dp, colors.badgeBorder, CircleShape)
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = pillText,
-                                            color = colors.accentGlow,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = CoveArabic
-                                        )
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            // 3. Privacy, Search & Storage Management Section
+            // Privacy, Search & Storage Management Section
             item(key = "settings_privacy_storage_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsSectionHeader(
@@ -615,6 +249,63 @@ internal fun SettingsScreen(
                             color = colors.divider
                         )
 
+                        val extractorSubtitle = when (val st = extractorState) {
+                            is ExtractorUpdateState.Updating -> "جاري الاتصال وجلب أحدث قواعد الاستخراج..."
+                            is ExtractorUpdateState.Success -> st.message
+                            is ExtractorUpdateState.Error -> st.message
+                            is ExtractorUpdateState.Idle -> "تحديث تعريفات YouTube ووسائط المنصات الاجتماعية"
+                        }
+                        SettingsActionRow(
+                            icon = Icons.Rounded.Bolt,
+                            title = "تحديث محرك الاستخراج",
+                            subtitle = extractorSubtitle,
+                            trailingBadge = null,
+                            enabled = extractorState !is ExtractorUpdateState.Updating,
+                            onClick = { settingsViewModel.updateExtractorEngine() },
+                            testTag = "settings_update_extractor_btn",
+                            trailingSlot = {
+                                if (extractorState is ExtractorUpdateState.Updating) {
+                                    CircularProgressIndicator(
+                                        color = colors.accentGlow,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    val pillText = when (extractorState) {
+                                        is ExtractorUpdateState.Success -> "محدّث"
+                                        is ExtractorUpdateState.Error -> "إعادة"
+                                        else -> "فحص الآن"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .specularRim(
+                                                target = CoveRimTarget.SETTINGS_CAPSULE,
+                                                capsule = true,
+                                                radius = 16.dp
+                                            )
+                                            .clip(CircleShape)
+                                            .background(colors.badgeSoftBg)
+                                            .border(0.7.dp, colors.badgeBorder, CircleShape)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = pillText,
+                                            color = colors.accentGlow,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = CoveArabic
+                                        )
+                                    }
+                                }
+                            }
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = colors.divider
+                        )
+
                         SettingsActionRow(
                             icon = Icons.Rounded.NotificationsActive,
                             title = "إشعارات التنزيل والنظام",
@@ -637,6 +328,21 @@ internal fun SettingsScreen(
                                 }
                             },
                             testTag = "settings_notifications_btn"
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = colors.divider
+                        )
+
+                        SettingsActionRow(
+                            icon = Icons.Rounded.PhotoLibrary,
+                            title = "ستوريات واتساب",
+                            subtitle = "عرض وحفظ الصور والفيديوهات المخزّنة على الجهاز",
+                            trailingBadge = "فتح",
+                            onClick = onOpenWhatsAppStatuses,
+                            testTag = "settings_whatsapp_statuses_btn"
                         )
                     }
                 }
@@ -778,9 +484,7 @@ internal fun SettingsScreen(
 
 @Composable
 private fun StorageHeroGlassCard(
-    stats: StorageStats,
-    hasPermission: Boolean,
-    onRequestPermission: () -> Unit
+    stats: StorageStats
 ) {
     val colors = CoveColors
     val totalMedia = stats.totalMediaBytes.coerceAtLeast(1L)
@@ -788,96 +492,169 @@ private fun StorageHeroGlassCard(
     val audioFrac = if (stats.totalMediaBytes > 0L) (stats.audioBytes.toFloat() / totalMedia).coerceIn(0f, 1f) else 0f
     val imageFrac = if (stats.totalMediaBytes > 0L) (stats.imageBytes.toFloat() / totalMedia).coerceIn(0f, 1f) else 0f
 
+    val videoColor = colors.accentPrimary
+    val audioColor = colors.accentGlow
+    val imageColor = colors.success
+
+    val shape = RoundedCornerShape(CG.RadiusCard)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(GlassMaterial.REGULAR, RoundedCornerShape(CG.RadiusCard))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .glass(GlassMaterial.REGULAR, shape)
+            .clip(shape)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.bloomCenter.copy(alpha = if (colors.isDark) 0.16f else 0.14f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.15f, size.height * 0.1f),
+                        radius = size.width * 0.78f
+                    )
+                )
+            }
+            .testTag("settings_storage_hero_card")
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        // Editorial Top Telemetry Row: Primary Metric + Architectural Radial Donut Gauge
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(colors.badgeSoftBg)
-                    .border(0.75.dp, colors.badgeBorder, CircleShape),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    tint = colors.accentGlow,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "مكتبة Cove والتخزين",
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = CoveArabic
-                )
-                val summaryLine = if (stats.isLoading) {
-                    "جاري حساب المساحة المستخدمة..."
-                } else {
-                    "${stats.totalMediaCount} ملف • ${formatStorageSize(stats.totalMediaBytes)} مستخدمة"
-                }
-                Text(
-                    text = summaryLine,
                     color = colors.textSecondary,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     fontFamily = CoveArabic
+                )
+
+                Text(
+                    text = if (stats.isLoading) "..." else formatStorageSize(stats.totalMediaBytes),
+                    color = colors.textPrimary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = CoveBrand,
+                    letterSpacing = (-0.5).sp,
+                    maxLines = 1
+                )
+
+                val metaLine = buildString {
+                    if (stats.isLoading) {
+                        append("جاري تحليل ملفات المكتبة...")
+                    } else {
+                        append("${stats.totalMediaCount} ملف محفوظ")
+                        if (stats.availableBytes > 0L) {
+                            append("  •  متاح ${formatStorageSize(stats.availableBytes)}")
+                        }
+                    }
+                }
+                Text(
+                    text = metaLine,
+                    color = colors.textMuted,
+                    fontSize = 11.sp,
+                    fontFamily = CoveArabic,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (stats.availableBytes > 0L) {
+            // Radial Donut Gauge
+            Box(
+                modifier = Modifier.size(66.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val trackColor = colors.segTrack
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 6.dp.toPx()
+                    val diameter = size.minDimension - strokeWidth
+                    val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+                    val arcSize = Size(diameter, diameter)
+                    val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+
+                    drawArc(
+                        color = trackColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = stroke
+                    )
+
+                    if (stats.totalMediaBytes > 0L) {
+                        val gapAngle = if (listOf(videoFrac, audioFrac, imageFrac).count { it > 0.02f } > 1) 10f else 0f
+                        var currentStart = -90f
+                        val segments = listOf(
+                            videoFrac to videoColor,
+                            audioFrac to audioColor,
+                            imageFrac to imageColor
+                        ).filter { it.first > 0.02f }
+
+                        val totalGap = gapAngle * segments.size
+                        val usableDegrees = (360f - totalGap).coerceAtLeast(180f)
+                        segments.forEach { (frac, segColor) ->
+                            val sweep = (frac * usableDegrees).coerceAtLeast(8f)
+                            drawArc(
+                                color = segColor,
+                                startAngle = currentStart,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke
+                            )
+                            currentStart += sweep + gapAngle
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
-                        .specularRim(
-                            target = CoveRimTarget.SETTINGS_CAPSULE,
-                            capsule = true,
-                            radius = 16.dp
-                        )
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(colors.surfaceSubtle)
-                        .border(0.7.dp, colors.borderStandard, CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .background(colors.badgeSoftBg)
+                        .border(0.6.dp, colors.badgeBorder, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "${formatStorageSize(stats.availableBytes)} متاح",
-                        color = colors.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = CoveArabic
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.accentGlow,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        // Visual Proportional Storage Bar
+        // Precision Segmented Linear Bar with Luminous Gaps
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(6.dp)
                 .clip(CircleShape)
                 .background(colors.segTrack)
-                .border(0.5.dp, colors.borderSubtle, CircleShape)
         ) {
             if (stats.totalMediaBytes > 0L) {
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     if (videoFrac > 0.01f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .weight(videoFrac)
-                                .background(colors.accentPrimary)
+                                .clip(CircleShape)
+                                .background(videoColor)
                         )
                     }
                     if (audioFrac > 0.01f) {
@@ -885,7 +662,8 @@ private fun StorageHeroGlassCard(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .weight(audioFrac)
-                                .background(colors.accentGlow)
+                                .clip(CircleShape)
+                                .background(audioColor)
                         )
                     }
                     if (imageFrac > 0.01f) {
@@ -893,139 +671,111 @@ private fun StorageHeroGlassCard(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .weight(imageFrac)
-                                .background(colors.textSecondary)
+                                .clip(CircleShape)
+                                .background(imageColor)
                         )
                     }
                 }
             }
         }
 
-        // Media Category Capsules
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            StorageMiniCapsule(
-                icon = Icons.Rounded.PlayCircle,
-                label = "فيديو",
-                value = "${stats.videoCount} • ${formatStorageSize(stats.videoBytes)}",
-                tint = colors.accentPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            StorageMiniCapsule(
-                icon = Icons.Rounded.MusicNote,
-                label = "صوت",
-                value = "${stats.audioCount} • ${formatStorageSize(stats.audioBytes)}",
-                tint = colors.accentGlow,
-                modifier = Modifier.weight(1f)
-            )
-            StorageMiniCapsule(
-                icon = Icons.Rounded.Image,
-                label = "صور",
-                value = "${stats.imageCount} • ${formatStorageSize(stats.imageBytes)}",
-                tint = colors.textSecondary,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Save Folder Path + Storage Permission Pill
+        // Unified Architectural 3-Column Breakdown Tray
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(CircleShape)
-                .background(colors.surfaceSubtle)
-                .border(0.6.dp, colors.borderStandard, CircleShape)
-                .then(
-                    if (!hasPermission) Modifier.clickable(onClick = onRequestPermission) else Modifier
-                )
-                .testTag("settings_storage_permission_pill")
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .height(IntrinsicSize.Min)
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.surfaceSubtle.copy(alpha = if (colors.isDark) 0.58f else 0.72f))
+                .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(20.dp))
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(
-                    text = stats.savePath.ifBlank { "/storage/emulated/0/Cove" },
-                    color = colors.textSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = CoveBrand,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp)
-                )
-            }
-
-            Box(
+            StorageBreakdownColumn(
+                label = "فيديو",
+                sizeText = formatStorageSize(stats.videoBytes),
+                countText = "${stats.videoCount} ملف",
+                dotColor = videoColor,
+                modifier = Modifier.weight(1f)
+            )
+            VerticalDivider(
                 modifier = Modifier
-                    .specularRim(
-                        target = CoveRimTarget.SETTINGS_CAPSULE,
-                        capsule = true,
-                        radius = 14.dp
-                    )
-                    .clip(CircleShape)
-                    .background(
-                        if (hasPermission) colors.success.copy(alpha = 0.16f)
-                        else colors.accentPrimary
-                    )
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (hasPermission) "إذن التخزين مفعّل" else "منح الإذن",
-                    color = if (hasPermission) colors.success else colors.onAccentPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = CoveArabic
-                )
-            }
+                    .fillMaxHeight()
+                    .padding(vertical = 4.dp),
+                thickness = 0.5.dp,
+                color = colors.borderSubtle
+            )
+            StorageBreakdownColumn(
+                label = "صوت",
+                sizeText = formatStorageSize(stats.audioBytes),
+                countText = "${stats.audioCount} ملف",
+                dotColor = audioColor,
+                modifier = Modifier.weight(1f)
+            )
+            VerticalDivider(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(vertical = 4.dp),
+                thickness = 0.5.dp,
+                color = colors.borderSubtle
+            )
+            StorageBreakdownColumn(
+                label = "صور",
+                sizeText = formatStorageSize(stats.imageBytes),
+                countText = "${stats.imageCount} ملف",
+                dotColor = imageColor,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
-private fun StorageMiniCapsule(
-    icon: ImageVector,
+private fun StorageBreakdownColumn(
     label: String,
-    value: String,
-    tint: Color,
+    sizeText: String,
+    countText: String,
+    dotColor: Color,
     modifier: Modifier = Modifier
 ) {
     val colors = CoveColors
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(colors.surfaceSubtle)
-            .border(0.6.dp, colors.borderStandard, RoundedCornerShape(18.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+        modifier = modifier.padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(13.dp)
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
             Text(
                 text = label,
                 color = colors.textSecondary,
                 fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
                 fontFamily = CoveArabic
             )
         }
         Text(
-            text = value,
+            text = sizeText,
             color = colors.textPrimary,
-            fontSize = 11.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
-            fontFamily = CoveArabic,
+            fontFamily = CoveBrand,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = countText,
+            color = colors.textMuted,
+            fontSize = 10.sp,
+            fontFamily = CoveArabic,
+            maxLines = 1
         )
     }
 }

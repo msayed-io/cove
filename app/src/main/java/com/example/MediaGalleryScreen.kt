@@ -91,6 +91,15 @@ import android.content.ContextWrapper
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.ui.platform.testTag
+import com.example.data.PlaybackPositionStore
+import com.example.ui.theme.CoveArabic
 import com.example.ui.theme.CG
 import com.example.ui.theme.CoveColors
 import com.example.ui.theme.CoveRimTarget
@@ -176,6 +185,7 @@ internal fun LocalMediaGalleryScreen(
     val positionMs by playerViewModel.playbackPosition.collectAsState()
     val durationMs by playerViewModel.playbackDuration.collectAsState()
     val progress by playerViewModel.playbackProgress.collectAsState()
+    val resumedBanner by playerViewModel.resumedBanner.collectAsState()
 
     val context = LocalContext.current
     val activity = remember(context) { context.findGalleryActivity() }
@@ -206,7 +216,16 @@ internal fun LocalMediaGalleryScreen(
     var controlsVisible by remember(currentItem.id) { mutableStateOf(true) }
     var zoomedItemId by remember { mutableStateOf<Long?>(null) }
 
-    BackHandler(onBack = onClose)
+    val closeGallery: () -> Unit = {
+        if (currentKind == DownloadedMediaKind.VIDEO) {
+            playerViewModel.pauseAndSave()
+        } else {
+            playerViewModel.persistCurrentPosition()
+        }
+        onClose()
+    }
+
+    BackHandler(onBack = closeGallery)
 
     LaunchedEffect(currentItem.id, player) {
         onCurrentItemChanged(currentItem.id)
@@ -214,14 +233,12 @@ internal fun LocalMediaGalleryScreen(
         when (currentKind) {
             DownloadedMediaKind.VIDEO, DownloadedMediaKind.AUDIO -> {
                 val mediaUri = Uri.fromFile(File(path))
-                val activePlayer = player
-                if (activePlayer != null && activePlayer.currentMediaItem?.localConfiguration?.uri != mediaUri) {
-                    playerViewModel.playLocalFile(mediaUri, currentItem.title)
+                if (player != null) {
+                    playerViewModel.openLocalMedia(mediaUri, currentItem.title)
                 }
             }
             DownloadedMediaKind.IMAGE, DownloadedMediaKind.UNKNOWN -> {
-                player?.pause()
-                player?.clearMediaItems()
+                playerViewModel.stopPlaybackAndSave()
             }
         }
         zoomedItemId = null
@@ -311,7 +328,7 @@ internal fun LocalMediaGalleryScreen(
                         GalleryRoundButton(
                             icon = Icons.Rounded.Close,
                             description = "إغلاق المعرض",
-                            onClick = onClose
+                            onClick = closeGallery
                         )
                         if (currentKind == DownloadedMediaKind.IMAGE) {
                             GalleryRoundButton(
@@ -363,21 +380,38 @@ internal fun LocalMediaGalleryScreen(
             }
         }
 
-        // 3. Bottom Playback Bar: Only in Video/Audio mode, completely hidden in Photo mode
+        // 3. Bottom Playback Bar + Auto-Resume Capsule: Only in Video/Audio mode
         if (currentKind != DownloadedMediaKind.IMAGE) {
-            AnimatedVisibility(
-                visible = controlsVisible,
-                modifier = Modifier.align(Alignment.BottomCenter)
+            val currentMediaKey = remember(currentItem.localUri) {
+                currentItem.localUri?.let { PlaybackPositionStore.keyForLocalPath(it) }.orEmpty()
+            }
+            val activeResumeBanner = resumedBanner?.takeIf { it.mediaKey == currentMediaKey }
+
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                ModernVideoPlaybackBar(
-                    isPlaying = isPlaying,
-                    progress = progress,
-                    player = player,
-                    onPlayPause = { if (isPlaying) player?.pause() else player?.play() },
-                    onSeek = { fraction ->
-                        if (durationMs > 0L) playerViewModel.seekTo((durationMs * fraction).toLong())
-                    }
+                AutoResumePill(
+                    banner = activeResumeBanner,
+                    testTagPrefix = "gallery",
+                    onRestart = { playerViewModel.restartFromBeginning() },
+                    onDismiss = { playerViewModel.dismissResumedBanner() },
+                    modifier = Modifier
+                        .then(if (!controlsVisible) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(bottom = if (controlsVisible) 4.dp else 18.dp)
                 )
+
+                AnimatedVisibility(visible = controlsVisible) {
+                    ModernVideoPlaybackBar(
+                        isPlaying = isPlaying,
+                        progress = progress,
+                        player = player,
+                        onPlayPause = { if (isPlaying) playerViewModel.pauseAndSave() else player?.play() },
+                        onSeek = { fraction ->
+                            if (durationMs > 0L) playerViewModel.seekTo((durationMs * fraction).toLong())
+                        }
+                    )
+                }
             }
         }
     }
@@ -733,6 +767,99 @@ internal fun GalleryRoundButton(
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = iconTint, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+internal fun AutoResumePill(
+    banner: ResumedPlaybackBanner?,
+    testTagPrefix: String,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LaunchedEffect(banner?.eventId) {
+        if (banner != null) {
+            delay(4_500L)
+            onDismiss()
+        }
+    }
+
+    AnimatedVisibility(
+        visible = banner != null,
+        enter = fadeIn() + slideInVertically { it / 3 },
+        exit = fadeOut() + slideOutVertically { it / 3 },
+        modifier = modifier
+    ) {
+        val activeBanner = banner ?: return@AnimatedVisibility
+        val colors = CoveColors
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .defaultMinSize(minHeight = 40.dp)
+                    .specularRim(
+                        target = CoveRimTarget.GALLERY_TITLE_CAPSULE,
+                        capsule = true,
+                        radius = 20.dp
+                    )
+                    .liquidGlass(
+                        fillColor = Color(0xFF000000),
+                        washAlpha = 0.76f,
+                        capsule = true,
+                        radius = 20.dp,
+                        borderColor = Color.White.copy(alpha = 0.18f),
+                        borderWidth = 0.dp,
+                        rimLightAlpha = 0f,
+                        pressFeedback = false,
+                        disableNativeRim = true
+                    )
+                    .padding(start = 12.dp, end = 6.dp)
+                    .testTag("${testTagPrefix}_resume_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = colors.accentGlow,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "تم الاستكمال من ${activeBanner.formattedTime}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = CoveArabic,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRestart)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("${testTagPrefix}_restart_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "من البداية",
+                        color = colors.accentGlow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = CoveArabic,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 

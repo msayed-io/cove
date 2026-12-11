@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,15 +51,16 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
@@ -81,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -221,7 +225,7 @@ fun CobaltHome(
                     onValueChange = {
                         viewModel.setUrl(it)
                         val trimmed = it.trim()
-                        if (trimmed.isNotEmpty() && android.util.Patterns.WEB_URL.matcher(trimmed).matches()) {
+                        if (trimmed.isNotEmpty() && isSupportedUrlInput(trimmed)) {
                             searchViewModel.onQueryChange("", fetchAutocomplete = false)
                         } else {
                             searchViewModel.onQueryChange(it)
@@ -240,7 +244,7 @@ fun CobaltHome(
                             else -> {
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()
-                                if (android.util.Patterns.WEB_URL.matcher(q).matches()) {
+                                if (isSupportedUrlInput(q)) {
                                     viewModel.fetchMedia()
                                 } else {
                                     onSearchQuery(q)
@@ -253,7 +257,7 @@ fun CobaltHome(
                         if (clip.isNotBlank()) {
                             viewModel.setUrl(clip)
                             pasteToast = true
-                            if (android.util.Patterns.WEB_URL.matcher(clip.trim()).matches()) {
+                            if (isSupportedUrlInput(clip.trim())) {
                                 viewModel.fetchMedia()
                             }
                         }
@@ -328,30 +332,27 @@ fun CobaltHome(
 // الترويسة
 // ----------------------------------------------------------------------------
 @Composable
-private fun CobaltTopBar() {
+internal fun CobaltTopBar() {
     val colors = CoveColors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(
-                imageVector = Icons.Default.AllInclusive,
-                contentDescription = null,
-                tint = colors.textPrimary,
-                modifier = Modifier.size(28.dp)
-            )
-            Text(
-                text = "Cove",
-                fontFamily = CoveBrand,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 18.sp,
-                letterSpacing = (-0.025).sp,
-                color = colors.textPrimary
-            )
-        }
+        Text(
+            text = "Cove",
+            fontFamily = CoveBrand,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 18.sp,
+            letterSpacing = (-0.025).sp,
+            color = colors.textPrimary
+        )
     }
+}
+
+private fun isSupportedUrlInput(text: String): Boolean {
+    if (android.util.Patterns.WEB_URL.matcher(text).matches()) return true
+    return Regex("https?://[\\w\\-]+(\\.[\\w\\-]+)+[/#?]?\\S*", RegexOption.IGNORE_CASE).containsMatchIn(text)
 }
 
 // ----------------------------------------------------------------------------
@@ -720,13 +721,17 @@ private fun CobaltErrorCard(message: String) {
 }
 
 @Composable
-private fun CobaltPreviewCard(
+internal fun CobaltPreviewCard(
     media: com.example.domain.ScrapedMedia,
     defaultAudioOnly: Boolean,
     onStartDownloads: (List<DownloadRequest>) -> Unit,
 ) {
     val colors = CoveColors
-    var audioOnly by remember { mutableStateOf(defaultAudioOnly) }
+    val hasCarousel = media.items.size > 1
+    var audioOnly by remember(media.sourceUrl, media.mediaUrl, media.isVideo, defaultAudioOnly) {
+        mutableStateOf(media.isVideo && defaultAudioOnly)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -734,53 +739,339 @@ private fun CobaltPreviewCard(
             .background(colors.cardAlpha)
             .border(1.dp, colors.borderStandard, RoundedCornerShape(CG.RadiusCard))
             .padding(20.dp)
+            .testTag("cobalt_preview_card")
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                model = media.thumbnailUrl,
-                contentDescription = null,
-                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)),
-                contentScale = ContentScale.Crop
-            )
+            val previewThumb = media.thumbnailUrl.ifBlank {
+                if (!media.isVideo) media.mediaUrl else ""
+            }
+            if (previewThumb.isNotBlank()) {
+                AsyncImage(
+                    model = previewThumb,
+                    contentDescription = media.title,
+                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceSubtle),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (media.isVideo) Icons.Default.PlayArrow else Icons.Default.Image,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
             Spacer(Modifier.width(12.dp))
-            Text(media.title, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic, maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = media.title,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = CoveArabic,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                val kindBadgeText = when {
+                    hasCarousel -> "منشور متعدد (${media.items.size})"
+                    media.isVideo -> stringResource(R.string.preview_video)
+                    else -> stringResource(R.string.preview_image)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.badgeSoftBg)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = kindBadgeText,
+                        color = colors.accentGlow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = CoveArabic
+                    )
+                }
+            }
         }
+
         Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(colors.segTrack)
-                .border(1.dp, colors.borderSubtle, CircleShape)
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SegmentedPill(label = stringResource(R.string.preview_video), active = !audioOnly, onClick = { audioOnly = false })
-            SegmentedPill(label = stringResource(R.string.download_audio_only), active = audioOnly, onClick = { audioOnly = true })
-        }
-        Spacer(Modifier.height(16.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
-                .pressClickEffect {
-                    onStartDownloads(
-                        listOf(
-                            DownloadRequest(
-                                title = media.title,
-                                url = media.mediaUrl,
-                                isVideo = media.isVideo && !audioOnly,
-                                isAudioOnly = audioOnly,
-                                thumbnailUrl = media.thumbnailUrl,
-                                sourceUrl = media.sourceUrl.ifBlank { media.mediaUrl }
+
+        if (hasCarousel) {
+            var selectedUrls by remember(media.sourceUrl, media.items) {
+                mutableStateOf(media.items.map { it.url }.toSet())
+            }
+            val selectAll = selectedUrls.size == media.items.size
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        selectedUrls = if (selectAll) emptySet() else media.items.map { it.url }.toSet()
+                    }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (selectAll) colors.accentPrimary else Color.Transparent)
+                        .border(1.5.dp, if (selectAll) colors.accentPrimary else colors.textSecondary, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selectAll) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = colors.onAccentPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "تحديد الكل (${selectedUrls.size}/${media.items.size})",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = CoveArabic
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                media.items.chunked(3).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            val isSelected = selectedUrls.contains(item.url)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 0.75.dp,
+                                        color = if (isSelected) colors.accentPrimary else colors.borderStandard,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        selectedUrls = if (isSelected) selectedUrls - item.url else selectedUrls + item.url
+                                    }
+                            ) {
+                                val itemThumb = item.thumbnailUrl.ifBlank { if (!item.isVideo) item.url else "" }
+                                if (itemThumb.isNotBlank()) {
+                                    AsyncImage(
+                                        model = itemThumb,
+                                        contentDescription = item.title,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (item.isVideo) Icons.Default.PlayArrow else Icons.Default.Image,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(6.dp)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) colors.accentPrimary else Color.Black.copy(alpha = 0.45f))
+                                        .border(1.2.dp, if (isSelected) colors.accentPrimary else Color.White.copy(alpha = 0.75f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = colors.onAccentPrimary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                                if (item.isVideo) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(6.dp)
+                                            .size(22.dp)
+                                            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                            .align(Alignment.BottomStart),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        val emptySpaces = 3 - rowItems.size
+                        if (emptySpaces > 0) {
+                            repeat(emptySpaces) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            val hasSelection = selectedUrls.isNotEmpty()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (hasSelection) Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd))
+                        else Brush.horizontalGradient(listOf(colors.surfaceSubtle, colors.surfaceSubtle))
+                    )
+                    .then(
+                        if (hasSelection) {
+                            Modifier.pressClickEffect {
+                                val originalLink = media.sourceUrl.ifBlank { media.mediaUrl }
+                                val isCaptionNamed = com.example.data.InstagramTitle.isCaptionNamedSource(originalLink)
+                                val requests = media.items
+                                    .filter { selectedUrls.contains(it.url) }
+                                    .map { item ->
+                                        DownloadRequest(
+                                            title = if (isCaptionNamed) item.title else media.title,
+                                            url = item.url,
+                                            isVideo = item.isVideo,
+                                            isAudioOnly = false,
+                                            thumbnailUrl = item.thumbnailUrl.ifBlank { media.thumbnailUrl },
+                                            sourceUrl = originalLink
+                                        )
+                                    }
+                                onStartDownloads(requests)
+                            }
+                        } else Modifier
+                    )
+                    .testTag("preview_download_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.btn_download),
+                    color = if (hasSelection) colors.onAccentPrimary else colors.textMuted,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = CoveArabic
+                )
+            }
+        } else if (media.isVideo) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.segTrack)
+                    .border(1.dp, colors.borderSubtle, CircleShape)
+                    .padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SegmentedPill(label = stringResource(R.string.preview_video), active = !audioOnly, onClick = { audioOnly = false })
+                SegmentedPill(label = stringResource(R.string.download_audio_only), active = audioOnly, onClick = { audioOnly = true })
+            }
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
+                    .pressClickEffect {
+                        onStartDownloads(
+                            listOf(
+                                DownloadRequest(
+                                    title = media.title,
+                                    url = media.mediaUrl,
+                                    isVideo = !audioOnly,
+                                    isAudioOnly = audioOnly,
+                                    thumbnailUrl = media.thumbnailUrl,
+                                    sourceUrl = media.sourceUrl.ifBlank { media.mediaUrl }
+                                )
                             )
                         )
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(stringResource(R.string.btn_download), color = colors.onAccentPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
+                    }
+                    .testTag("preview_download_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(stringResource(R.string.btn_download), color = colors.onAccentPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(colors.segTrack)
+                    .border(1.dp, colors.borderSubtle, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Image,
+                    contentDescription = null,
+                    tint = colors.accentGlow,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "تحميل الصورة بدقة كاملة",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = CoveArabic
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(colors.accentPrimary, colors.accentPrimaryEnd)))
+                    .pressClickEffect {
+                        onStartDownloads(
+                            listOf(
+                                DownloadRequest(
+                                    title = media.title,
+                                    url = media.mediaUrl,
+                                    isVideo = false,
+                                    isAudioOnly = false,
+                                    thumbnailUrl = media.thumbnailUrl.ifBlank { media.mediaUrl },
+                                    sourceUrl = media.sourceUrl.ifBlank { media.mediaUrl }
+                                )
+                            )
+                        )
+                    }
+                    .testTag("preview_download_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(stringResource(R.string.download_image), color = colors.onAccentPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = CoveArabic)
+            }
         }
     }
 }

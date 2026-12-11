@@ -24,6 +24,7 @@ class MediaApp : Application(), ImageLoaderFactory {
         
         NetworkModule.applicationContext = this
         com.example.data.AppSettingsStore.init(this)
+        com.example.data.PlaybackPositionStore.init(this)
         
         try {
             NewPipe.init(OkHttpDownloader(NetworkModule.okHttpClient))

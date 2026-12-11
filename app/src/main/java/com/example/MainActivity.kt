@@ -254,7 +254,7 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class ScreenTab {
-    DOWNLOAD, HISTORY, SETTINGS
+    DOWNLOAD, HISTORY, SETTINGS, WHATSAPP_STATUS
 }
 
 
@@ -262,10 +262,11 @@ private fun tabOrder(tab: ScreenTab): Int = when (tab) {
     ScreenTab.DOWNLOAD -> 0
     ScreenTab.HISTORY -> 1
     ScreenTab.SETTINGS -> 2
+    ScreenTab.WHATSAPP_STATUS -> 3
 }
 
 private fun tabToNavIndex(tab: ScreenTab): Int = when (tab) {
-    ScreenTab.SETTINGS -> 0
+    ScreenTab.SETTINGS, ScreenTab.WHATSAPP_STATUS -> 0
     ScreenTab.HISTORY -> 1
     ScreenTab.DOWNLOAD -> 2
 }
@@ -331,13 +332,21 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                hasPermissionState = hasStoragePermission(context)
-                com.example.api.NetworkModule.downloadRepository.scanDownloadedFiles()
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    hasPermissionState = hasStoragePermission(context)
+                    com.example.api.NetworkModule.downloadRepository.scanDownloadedFiles()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    playerViewModel.persistCurrentPosition()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            playerViewModel.persistCurrentPosition()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -385,6 +394,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
 
     LaunchedEffect(Unit) {
         playerViewModel.initController(context)
+        com.example.status.StatusAutoSaveWorker.triggerImmediateIfEnabled(context)
     }
 
     LaunchedEffect(viewModel.requestedTab) {
@@ -395,7 +405,7 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
     }
 
     BackHandler(enabled = currentTab != ScreenTab.DOWNLOAD && !showFullPlayer && !isLocalGalleryVisible) {
-        currentTab = ScreenTab.DOWNLOAD
+        currentTab = if (currentTab == ScreenTab.WHATSAPP_STATUS) ScreenTab.SETTINGS else ScreenTab.DOWNLOAD
     }
 
     val colors = CoveColors
@@ -705,8 +715,21 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                     ScreenTab.SETTINGS -> {
                         SettingsScreen(
                             searchViewModel = searchViewModel,
+                            onOpenWhatsAppStatuses = { currentTab = ScreenTab.WHATSAPP_STATUS }
+                        )
+                    }
+                    ScreenTab.WHATSAPP_STATUS -> {
+                        com.example.status.WhatsAppStatusScreen(
                             hasPermissionState = hasPermissionState,
-                            onRequestPermission = requestStoragePermission
+                            onRequestPermission = requestStoragePermission,
+                            onBack = { currentTab = ScreenTab.SETTINGS },
+                            onOpenGallery = { galleryItems, tappedItem ->
+                                if (galleryItems.any { it.id == tappedItem.id }) {
+                                    playerViewModel.setShowFullPlayer(false)
+                                    localGalleryLaunch = MediaGalleryLaunch(galleryItems, tappedItem.id)
+                                    isLocalGalleryVisible = true
+                                }
+                            }
                         )
                     }
                 }
@@ -719,8 +742,8 @@ fun MainScreen(viewModel: DownloadViewModel, searchViewModel: SearchViewModel, m
                 modifier = Modifier.fillMaxSize()
             )
 
-        // Liquid-glass ExpandingLabelPillNavBar docked floating at the bottom (hidden when download window is active)
-        if (!isReadyForDownload) {
+        // Liquid-glass ExpandingLabelPillNavBar docked floating at the bottom (hidden when download window or status sub-screen is active)
+        if (!isReadyForDownload && currentTab != ScreenTab.WHATSAPP_STATUS) {
             val navTabs = remember {
                 listOf(
                     ExpandingLabelPillNavBar.TabItem(

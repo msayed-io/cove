@@ -49,6 +49,10 @@ class DownloadWorker(
         val sourceUrl = inputData.getString(KEY_SOURCE_URL)?.takeIf { it.isNotBlank() } ?: url
 
         val repository = NetworkModule.downloadRepository
+        if (repository.isCancelledByUser(downloadId) || isStopped) {
+            DownloadNotifications.cancelProgress(applicationContext, downloadId)
+            return Result.success()
+        }
         DownloadNotifications.ensureChannels(applicationContext)
 
         val startingStatus = if (runAttemptCount > 0) {
@@ -201,7 +205,7 @@ class DownloadWorker(
 
             // A user cancel already wrote its final status; a system preemption is a pause that
             // WorkManager resumes once the constraints are satisfied again.
-            if (!repository.isCancelledByUser(downloadId)) {
+            if (!repository.isCancelledByUser(downloadId) && !repository.isPausedByUser(downloadId)) {
                 repository.markDownloadStatus(downloadId, "إيقاف مؤقت — سيستأنف التنزيل تلقائياً...")
             }
         } catch (t: Throwable) {
@@ -221,8 +225,8 @@ class DownloadWorker(
         thumbnailPath: String?,
         repository: DownloadRepository
     ): Result {
-        if (repository.isCancelledByUser(downloadId)) {
-            Log.d(TAG, "Download $downloadId was cancelled by the user")
+        if (repository.isCancelledByUser(downloadId) || repository.isPausedByUser(downloadId)) {
+            Log.d(TAG, "Download $downloadId was cancelled or paused by the user")
             return Result.failure()
         }
 
@@ -248,6 +252,8 @@ class DownloadWorker(
             return Result.retry()
         }
 
+        // Failed for good: the unfinished file is not kept.
+        repository.discardPartial(downloadId)
         repository.markDownloadStatus(downloadId, message)
         DownloadNotifications.cancelProgress(applicationContext, downloadId)
         DownloadNotifications.showFailed(
